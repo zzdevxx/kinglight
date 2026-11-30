@@ -15,18 +15,21 @@
   cursor: grab;
 }
 
-.stage-canvas:active { cursor: grabbing; }
+.stage-canvas:active {
+  cursor: grabbing;
+}
 
 .stage-view-menu {
   position: absolute;
-  top: 50px;
+  z-index: 5;
+  top: 12px;
   right: 16px;
   color: #e3e7ed;
   font: 12px/1.4 "Segoe UI", sans-serif;
 }
 
 .stage-view-menu summary,
-.stage-view-options button {
+.stage-camera-btn {
   min-height: 32px;
   padding: 6px 12px;
   border: 1px solid #434955;
@@ -34,40 +37,110 @@
   background: #151922;
   color: #e3e7ed;
   cursor: pointer;
-  transition: background-color 120ms ease-out;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out, transform 80ms ease-out;
+}
+
+.stage-view-menu summary {
+  list-style: none;
+}
+
+.stage-view-menu summary::-webkit-details-marker {
+  display: none;
+}
+
+.stage-view-menu summary::after {
+  display: inline-block;
+  margin-left: 8px;
+  content: "▾";
+}
+
+.stage-view-menu[open] summary::after {
+  transform: rotate(180deg);
 }
 
 .stage-view-menu summary:hover,
-.stage-view-options button:hover { background: #2c3545; }
+.stage-camera-btn:hover:not(:disabled) {
+  border-color: #66728a;
+  background: #2c3545;
+}
+
 .stage-view-menu summary:focus-visible,
-.stage-view-options button:focus-visible { outline: 2px solid #a4c8ff; outline-offset: 3px; }
+.stage-camera-btn:focus-visible {
+  outline: 2px solid #f0c35a;
+  outline-offset: 3px;
+}
+
 .stage-view-menu summary:active,
-.stage-view-options button:active { background: #3b4960; }
-.stage-view-options button:disabled { opacity: 0.5; cursor: default; }
+.stage-camera-btn:active:not(:disabled) {
+  background: #3b4960;
+  transform: translateY(1px);
+}
 
 .stage-view-options {
   display: grid;
   gap: 5px;
+  min-width: 132px;
   padding-top: 5px;
+}
+
+.stage-camera-btn {
+  width: 100%;
+  text-align: left;
+}
+
+.stage-camera-btn[aria-pressed="true"] {
+  border-color: #a4c8ff;
+  background: #253d72;
+}
+
+.stage-camera-btn[aria-pressed="true"]:hover:not(:disabled) {
+  border-color: #bfd8ff;
+  background: #2e4a8a;
+}
+
+.stage-camera-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .stage-state-flag {
   position: absolute;
+  z-index: 6;
   top: 54px;
   left: 50%;
   transform: translateX(-50%);
-  padding: 6px 12px;
-  background: #1d2534;
-  color: #e9edf5;
-  font: 12px/1.4 "Segoe UI", sans-serif;
-  border: 1px solid #68768e;
+  padding: 5px 12px;
+  border: 1px solid #2c4590;
   border-radius: 3px;
+  background: #081236;
+  color: #e9edf5;
+  font: 600 11px/1.4 "Segoe UI", sans-serif;
+  pointer-events: none;
 }
 
-.stage-state-blackout { color: #fff2f2; background: #9b1928; border-color: #e78590; }
-.stage-render-error { position: absolute; top: 30%; left: 24px; right: 24px; color: #ffb8b8; text-align: center; }
+.stage-state-blackout {
+  border-color: #e78590;
+  background: #9b1928;
+  color: #fff2f2;
+}
+
+.stage-render-error {
+  position: absolute;
+  top: 30%;
+  left: 24px;
+  right: 24px;
+  color: #ffb8b8;
+  text-align: center;
+}
 
 @media (prefers-reduced-motion: reduce) {
   .stage-view-menu summary,
-  .stage-view-options button { transition: none; }
+  .stage-camera-btn {
+    transition: none;
+  }
+
+  .stage-view-menu summary:active,
+  .stage-camera-btn:active:not(:disabled) {
+    transform: none;
+  }
 }

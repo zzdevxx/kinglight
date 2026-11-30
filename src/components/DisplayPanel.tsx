@@ -1,6 +1,14 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { commands } from "../ipc";
-import { HOME_VIEW, viewBack, type DisplayView } from "../lib/console";
+import {
+  fixtureChannelRows,
+  fixtureDmxStart,
+  formatDmxAddress,
+  HOME_VIEW,
+  viewBack,
+  type DisplayView,
+  type EncoderPair,
+} from "../lib/console";
 import { clamp } from "../lib/format";
 import {
   categoryForKind,
@@ -14,7 +22,7 @@ import {
   primaryKindForCategory,
   repeatToDegrees,
   shapeCategoryList,
-  shapeLabel,
+  shapeMenuLabel,
   sizeToDisplay,
   spreadToDisplay,
 } from "../lib/shapes";
@@ -31,6 +39,8 @@ interface DisplayPanelProps {
   frame: FrameSnapshot;
   run: RunCommand;
   view: DisplayView;
+  encoderPair: EncoderPair;
+  onPair: (pair: EncoderPair) => void;
   onView: (view: DisplayView) => void;
   onSlot: (slot: number) => void;
   onEnter: () => void;
@@ -41,13 +51,27 @@ interface DisplayPanelProps {
 type NumericParam = "size" | "bpm" | "repeat" | "spread";
 
 const SHAPE_MENU = [
-  "Playback Shape",
-  "Shape Parameter",
-  "Edit Shape",
-  "Playback Parameter",
-  "Delete/Off Shape",
-  "Include Scene untuk Edit",
+  { id: "playback-shape", label: "1. PLAYBACK SHAPE" },
+  { id: "shape-param", label: "2. SHAPE PARAMETER" },
+  { id: "edit-shape", label: "3. EDIT SHAPE" },
+  { id: "playback-param", label: "4. PLAYBACK PARAMETER" },
+  { id: "delete-shape", label: "5. DELETE / OFF SHAPE" },
+  { id: "include-scene", label: "6. INCLUDE SCENE UNTUK EDIT" },
 ] as const;
+
+const CATEGORY_MENU_LABELS: Record<ShapeCategory, string> = {
+  "Tilt/Pan": "1. TILT/PAN SHAPE",
+  Dimmer: "2. DIMMER SHAPE",
+  RGB: "3. RGB SHAPE",
+  Color: "4. COLOR SHAPE",
+};
+
+const PILIH_SHAPE_LABELS: Record<ShapeCategory, string> = {
+  "Tilt/Pan": "PAN/TILT",
+  Dimmer: "DIMMER",
+  RGB: "RGB",
+  Color: "COLOR",
+};
 
 const DIRECTION_LABELS: Record<ShapeDirection, string> = {
   left: "Arah kiri",
@@ -57,38 +81,44 @@ const DIRECTION_LABELS: Record<ShapeDirection, string> = {
 };
 
 const DIRECTION_GLYPHS: Record<ShapeDirection, string> = {
-  left: "←",
-  right: "→",
-  bounce: "↔",
-  cross: "✕",
+  left: "<-",
+  right: "->",
+  bounce: "<->",
+  cross: "-><-",
 };
 
 const INTERLEAVE_LABELS: Record<ShapeInterleave, string> = {
-  none: "None",
-  even: "Even",
-  odd: "Odd",
+  none: "NONE",
+  even: "EVEN",
+  odd: "ODD",
 };
 
-const PARAM_RANGES: Record<NumericParam, { range: string; min: number; max: number }> = {
-  size: { range: "0..255", min: 0, max: 255 },
-  bpm: { range: "1..240", min: 1, max: 240 },
-  repeat: { range: "0..360", min: 0, max: 360 },
-  spread: { range: "0..63", min: 0, max: 63 },
+const PARAM_RANGES: Record<NumericParam, { min: number; max: number; step: number }> = {
+  size: { min: 0, max: 255, step: 1 },
+  bpm: { min: 1, max: 240, step: 0.1 },
+  repeat: { min: 0, max: 360, step: 1 },
+  spread: { min: 0, max: 63, step: 1 },
 };
 
 export function DisplayPanel({
   frame,
   run,
   view,
+  encoderPair,
+  onPair,
   onView,
   onSlot,
   onEnter,
   onConsoleAction,
   onOpenDialog,
 }: DisplayPanelProps) {
-  const [draft, setDraft] = useState<{ key: NumericParam; text: string } | null>(null);
+  const [editing, setEditing] = useState<{ key: NumericParam; text: string } | null>(null);
+  useEffect(() => {
+    setEditing(null);
+  }, [view.kind]);
   const params: ShapeParams = frame.shapeParams ?? defaultShapeParams();
-  const selected = frame.fixtures.find((fixture) => fixture.selected);
+  const selectedFixtures = frame.fixtures.filter((fixture) => fixture.selected);
+  const selected = selectedFixtures[0];
   const recorded = frame.recordedSlots ?? [];
 
   const commitParam = (key: NumericParam, text: string) => {
@@ -103,39 +133,82 @@ export function DisplayPanel({
     void run("shape-param", () => commands.setShape(frame.shapeKind, next));
   };
 
-  const paramValue = (key: NumericParam): string => {
-    if (draft?.key === key) return draft.text;
+  const currentParamNumber = (key: NumericParam): string => {
     if (key === "size") return String(sizeToDisplay(params.size));
     if (key === "bpm") return String(Number((params.bpm ?? 6).toFixed(2)));
     if (key === "repeat") return String(repeatToDegrees(params.repeat));
     return String(spreadToDisplay(params.spread));
   };
 
-  const paramTile = (key: NumericParam, label: string, unit: string) => {
+  const startEditing = (key: NumericParam) => {
+    onPair(key === "size" || key === "bpm" ? "size-speed" : "rep-spr");
+    setEditing({ key, text: currentParamNumber(key) });
+  };
+
+  const paramCard = (
+    key: NumericParam,
+    pair: EncoderPair,
+    axisLabel: "A" | "B",
+    displayText: string,
+    ariaTitle: string,
+  ) => {
+    const active = encoderPair === pair;
+    const isEditing = editing?.key === key;
     const meta = PARAM_RANGES[key];
-    return (
-      <label className="param-tile">
-        <span className="param-label">{label}</span>
-        <span className="param-control">
+
+    if (isEditing) {
+      return (
+        <div className={`kl-param-card is-editing${active ? " is-active" : ""}`}>
           <input
-            className="param-input num"
+            className="kl-param-inline-input num"
             type="number"
             min={meta.min}
             max={meta.max}
-            step={key === "bpm" ? 0.01 : key === "spread" ? 0.5 : 1}
-            value={paramValue(key)}
-            aria-label={`${label}, rentang ${meta.range}`}
-            onChange={(event) => {
-              const text = event.target.value;
-              setDraft({ key, text });
-              commitParam(key, text);
+            step={meta.step}
+            autoFocus
+            value={editing.text}
+            aria-label={`${ariaTitle} (${meta.min} sampai ${meta.max})`}
+            onChange={(event) => setEditing({ key, text: event.target.value })}
+            onBlur={() => {
+              commitParam(key, editing.text);
+              setEditing(null);
             }}
-            onBlur={() => setDraft((current) => (current?.key === key ? null : current))}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                commitParam(key, editing.text);
+                setEditing(null);
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                setEditing(null);
+              }
+            }}
           />
-          <span className="param-unit num">{unit}</span>
-        </span>
-        <span className="param-range num">{meta.range}</span>
-      </label>
+          <span className="kl-param-axis">{axisLabel}</span>
+        </div>
+      );
+    }
+
+    return (
+      <button
+        type="button"
+        className={`kl-param-card${active ? " is-active" : ""}`}
+        aria-pressed={active}
+        title="Klik untuk pilih encoder, klik ganda untuk ketik nilai"
+        onClick={() => onPair(pair)}
+        onDoubleClick={() => startEditing(key)}
+        onKeyDown={(event) => {
+          if (event.key === "F2") {
+            event.preventDefault();
+            event.stopPropagation();
+            startEditing(key);
+          }
+        }}
+      >
+        <span className="kl-param-readout num">{displayText}</span>
+        <span className="kl-param-axis">{axisLabel}</span>
+      </button>
     );
   };
 
@@ -158,29 +231,16 @@ export function DisplayPanel({
     });
   };
 
-  const selectCategory = (category: ShapeCategory) => {
+  const selectCategory = (category: ShapeCategory, stayInParams = false) => {
     const kind = primaryKindForCategory(category, frame.shapeKind);
     const next = defaultShapeParams(category);
     void run("shape-category", () => commands.setShape(kind, next));
-    if (category === "Tilt/Pan") onView({ kind: "shape-edit", category });
-    else onView({ kind: "shape-params", category });
+    if (!stayInParams && category === "Tilt/Pan") {
+      onView({ kind: "shape-edit", category });
+    } else {
+      onView({ kind: "shape-params", category });
+    }
   };
-
-  const categoryKeys = (className: string) => (
-    <div className={className} role="group" aria-label="Kategori shape">
-      {shapeCategoryList().map((category, index) => (
-        <button
-          key={category}
-          type="button"
-          className={`kl-key kl-menu-key${category === categoryForKind(frame.shapeKind) ? " is-current" : ""}`}
-          aria-pressed={category === categoryForKind(frame.shapeKind)}
-          onClick={() => selectCategory(category)}
-        >
-          {`${index + 1}  ${category}`}
-        </button>
-      ))}
-    </div>
-  );
 
   const slotPicker = (prompt: string) => (
     <div className="kl-picker">
@@ -190,7 +250,7 @@ export function DisplayPanel({
           <button
             key={slot}
             type="button"
-            className={`kl-key kl-key-slot num ${recorded[slot - 1] ? "is-recorded" : ""}`}
+            className={`kl-key kl-key-slot num${recorded[slot - 1] ? " is-recorded" : ""}`}
             aria-label={`Slot ${slot}${recorded[slot - 1] ? ", tersimpan" : ""}`}
             onClick={() => onSlot(slot)}
           >
@@ -203,26 +263,29 @@ export function DisplayPanel({
 
   const renderScreen = () => {
     if (view.kind === "record") return slotPicker("RECORD / PILIH SLOT");
+
     if (view.kind === "operation-pick") {
       return (
         <div className="kl-menu" role="group" aria-label="Copy atau Include">
+          <p className="kl-prompt">COPY / INCLUDE</p>
           <button
             type="button"
             className="kl-key kl-menu-key"
             onClick={() => onView({ kind: "operation", action: "copy" })}
           >
-            1  Copy
+            1. COPY
           </button>
           <button
             type="button"
             className="kl-key kl-menu-key"
             onClick={() => onView({ kind: "operation", action: "include" })}
           >
-            2  Include
+            2. INCLUDE
           </button>
         </div>
       );
     }
+
     if (view.kind === "operation") {
       if (view.action === "copy" || view.action === "move") {
         if (view.source === undefined) return slotPicker(`${view.action.toUpperCase()} / SLOT ASAL`);
@@ -235,18 +298,18 @@ export function DisplayPanel({
       return (
         <div className="kl-menu" role="group" aria-label="Shape Menu">
           <p className="kl-prompt">SHAPE MENU</p>
-          {SHAPE_MENU.map((label, index) => (
+          {SHAPE_MENU.map((item) => (
             <button
-              key={label}
+              key={item.id}
               type="button"
               className="kl-key kl-menu-key"
               onClick={() => {
                 const category = categoryForKind(frame.shapeKind);
-                if (label === "Playback Shape" || label === "Edit Shape") {
+                if (item.id === "playback-shape" || item.id === "edit-shape") {
                   onView({ kind: "shape-category" });
-                } else if (label === "Shape Parameter" || label === "Playback Parameter") {
+                } else if (item.id === "shape-param" || item.id === "playback-param") {
                   onView({ kind: "shape-params", category });
-                } else if (label === "Delete/Off Shape") {
+                } else if (item.id === "delete-shape") {
                   void run("shape-stop", () => commands.shapePlay(false));
                   onView(HOME_VIEW);
                 } else {
@@ -254,7 +317,7 @@ export function DisplayPanel({
                 }
               }}
             >
-              {`${index + 1}  ${label}`}
+              {item.label}
             </button>
           ))}
         </div>
@@ -262,10 +325,21 @@ export function DisplayPanel({
     }
 
     if (view.kind === "shape-category") {
+      const currentCategory = categoryForKind(frame.shapeKind);
       return (
         <div className="kl-menu" role="group" aria-label="Playback Shape">
           <p className="kl-prompt">PLAYBACK SHAPE</p>
-          {categoryKeys("kl-category-list")}
+          {shapeCategoryList().map((category) => (
+            <button
+              key={category}
+              type="button"
+              className={`kl-key kl-menu-key${category === currentCategory ? " is-current" : ""}`}
+              aria-pressed={category === currentCategory}
+              onClick={() => selectCategory(category, false)}
+            >
+              {CATEGORY_MENU_LABELS[category]}
+            </button>
+          ))}
         </div>
       );
     }
@@ -287,7 +361,7 @@ export function DisplayPanel({
                   onView({ kind: "shape-params", category });
                 }}
               >
-                {`${index + 1}  ${shapeLabel(kind)}`}
+                {`${index + 1}. ${shapeMenuLabel(kind)}`}
               </button>
             ))}
           </div>
@@ -296,52 +370,83 @@ export function DisplayPanel({
     }
 
     if (view.kind === "shape-params") {
+      const sizeVal = sizeToDisplay(params.size);
+      const speedVal = Number((params.bpm ?? 6).toFixed(2));
+      const repVal = repeatToDegrees(params.repeat);
+      const sprVal = spreadToDisplay(params.spread);
+      const sprSuffix = params.interleave !== "none" ? ` ${params.interleave.toUpperCase()}` : "";
+      const sprText = sprVal === 0 ? "SPR : NONE" : `SPR : ${sprVal} / 63${sprSuffix}`;
+      const currentCategory = categoryForKind(frame.shapeKind);
+
       return (
         <div className="kl-shape-screen">
           <p className="kl-prompt">SHAPE PARAMETER</p>
           <div className="kl-params">
             <div className="kl-param-grid">
-              {paramTile("size", "Size", "/255")}
-              {paramTile("bpm", "Speed", "BPM")}
-              {paramTile("repeat", "Rep", "/360")}
-              {paramTile("spread", "Spr", "/63")}
+              {paramCard("size", "size-speed", "A", `SIZE : ${sizeVal} / 255`, "Size")}
+              {paramCard("bpm", "size-speed", "B", `SPEED : ${speedVal} BPM`, "Speed")}
+              {paramCard("repeat", "rep-spr", "A", `REP : ${repVal} / 360`, "Repeat")}
+              {paramCard("spread", "rep-spr", "B", sprText, "Spread")}
             </div>
-            <div className="kl-option-line" role="group" aria-label="Interleave">
-              <span className="kl-option-label">Interleave</span>
-              {interleaveList().map((value) => (
-                <button
-                  key={value}
-                  type="button"
-                  className="kl-key kl-key-mini"
-                  aria-pressed={params.interleave === value}
-                  onClick={() => setInterleave(value)}
-                >
-                  {INTERLEAVE_LABELS[value]}
-                </button>
-              ))}
+
+            <div className="kl-param-section">
+              <span className="kl-section-title">INTERLEAVE</span>
+              <div className="kl-btn-row kl-btn-row-3" role="group" aria-label="Interleave">
+                {interleaveList().map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className="kl-key kl-screen-btn"
+                    aria-pressed={params.interleave === value}
+                    onClick={() => setInterleave(value)}
+                  >
+                    {INTERLEAVE_LABELS[value]}
+                  </button>
+                ))}
+              </div>
             </div>
-            <div className="kl-option-line" role="group" aria-label="Arah shape">
-              <span className="kl-option-label">Arah</span>
-              {directionList().map((value) => (
-                <button
-                  key={value}
-                  type="button"
-                  className="kl-key kl-key-icon"
-                  aria-label={DIRECTION_LABELS[value]}
-                  aria-pressed={params.direction === value}
-                  onClick={() => setDirection(value)}
-                >
-                  {DIRECTION_GLYPHS[value]}
-                </button>
-              ))}
+
+            <div className="kl-param-section">
+              <span className="kl-section-title">DIRECTION</span>
+              <div className="kl-btn-row kl-btn-row-4" role="group" aria-label="Arah shape">
+                {directionList().map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className="kl-key kl-screen-btn"
+                    aria-label={DIRECTION_LABELS[value]}
+                    aria-pressed={params.direction === value}
+                    onClick={() => setDirection(value)}
+                  >
+                    {DIRECTION_GLYPHS[value]}
+                  </button>
+                ))}
+              </div>
             </div>
-            {categoryKeys("kl-category-list kl-category-list-bottom")}
+
+            <div className="kl-param-section">
+              <span className="kl-section-title">PILIH SHAPE</span>
+              <div className="kl-btn-row kl-btn-row-4" role="group" aria-label="Pilih shape">
+                {shapeCategoryList().map((category) => (
+                  <button
+                    key={category}
+                    type="button"
+                    className="kl-key kl-screen-btn kl-screen-btn-tight"
+                    aria-pressed={currentCategory === category}
+                    onClick={() => selectCategory(category, true)}
+                  >
+                    {PILIH_SHAPE_LABELS[category]}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <button
               type="button"
               className={`kl-key kl-shape-toggle${frame.shapePlaying ? " is-playing" : ""}`}
               onClick={() => playShape(!frame.shapePlaying)}
             >
-              {frame.shapePlaying ? "Stop Shape" : "Play Shape"}
+              {frame.shapePlaying ? "■ STOP SHAPE" : "▶ PLAY SHAPE"}
             </button>
           </div>
         </div>
@@ -349,11 +454,14 @@ export function DisplayPanel({
     }
 
     if (view.kind === "time") {
+      const speedVal = Number((params.bpm ?? 6).toFixed(2));
       return (
         <div className="kl-time-screen">
           <p className="kl-prompt">TIME / SHAPE BPM</p>
-          <div className="kl-param-grid">{paramTile("bpm", "Speed", "BPM")}</div>
-          <p className="kl-note">BPM menggerakkan shape melalui engine.</p>
+          <div className="kl-param-grid">
+            {paramCard("bpm", "size-speed", "B", `SPEED : ${speedVal} BPM`, "Speed")}
+          </div>
+          <p className="kl-note">Klik kartu atau putar encoder B untuk atur BPM shape.</p>
         </div>
       );
     }
@@ -361,9 +469,51 @@ export function DisplayPanel({
     if (view.kind === "setup") {
       return (
         <div className="kl-menu" role="group" aria-label="Setup">
-          <button type="button" className="kl-key kl-menu-key" onClick={() => onOpenDialog("show")}>Show</button>
-          <button type="button" className="kl-key kl-menu-key" onClick={() => onOpenDialog("artnet")}>Art-Net</button>
-          <button type="button" className="kl-key kl-menu-key" onClick={() => onOpenDialog("dmx")}>DMX</button>
+          <p className="kl-prompt">SETUP</p>
+          <button type="button" className="kl-key kl-menu-key" onClick={() => onOpenDialog("show")}>
+            1. SHOW MANAGER
+          </button>
+          <button type="button" className="kl-key kl-menu-key" onClick={() => onOpenDialog("artnet")}>
+            2. ART-NET OUTPUT
+          </button>
+          <button type="button" className="kl-key kl-menu-key" onClick={() => onOpenDialog("dmx")}>
+            3. DMX MONITOR
+          </button>
+        </div>
+      );
+    }
+
+    if (selected) {
+      const startAdr = fixtureDmxStart(selected.slot);
+      const adrStart = formatDmxAddress(startAdr);
+      const adrEnd = formatDmxAddress(startAdr + 7);
+      const rows = fixtureChannelRows(selected.slot, frame.dmx, frame.channelValues);
+      return (
+        <div className="kl-home-fixture">
+          <div className="kl-fixture-head">
+            <div className="kl-fixture-id">
+              <span className="kl-fixture-kicker">FIXTURE</span>
+              <strong className="kl-fixture-slot num">{selected.slot}</strong>
+              {selectedFixtures.length > 1 ? (
+                <span className="kl-fixture-more num">+{selectedFixtures.length - 1}</span>
+              ) : null}
+            </div>
+            <div className="kl-fixture-adr">
+              <span className="kl-fixture-dmx num">{`Adr DMX ${adrStart}`}</span>
+              <span className="kl-fixture-range num">{`DMX ${adrStart}-${adrEnd} (8CH)`}</span>
+            </div>
+          </div>
+          <div className="kl-channel-grid" role="table" aria-label="Channel DMX fixture">
+            {rows.map((row) => (
+              <div className="kl-channel-row" role="row" key={row.channel}>
+                <span className="kl-channel-ch num" role="cell">{row.channel}</span>
+                <span className="kl-channel-name" role="cell">{row.name}</span>
+                <span className="kl-channel-val num" role="cell">{row.value}</span>
+              </div>
+            ))}
+          </div>
+          {frame.programmerActive ? <p className="kl-home-prog num">PROGRAMMER ACTIVE</p> : null}
+          <span className="kl-brand">Kinglight</span>
         </div>
       );
     }
@@ -371,11 +521,10 @@ export function DisplayPanel({
     return (
       <div className="kl-home">
         <p className="kl-home-main">
-          {selected ? `${selected.label} / ${selected.slot}` : "NO FIXTURE SELECTED"}
+          <span>NO FIXTURE</span>
+          <span>SELECTED</span>
         </p>
-        {selected && frame.programmerActive ? (
-          <p className="kl-home-sub num">PROGRAMMER ACTIVE</p>
-        ) : null}
+        <span className="kl-brand">Kinglight</span>
       </div>
     );
   };
@@ -384,13 +533,20 @@ export function DisplayPanel({
     <div className="kl-display" data-view={view.kind}>
       <div className="kl-screen" aria-live="polite">
         {renderScreen()}
-        <span className="kl-brand">KINGLIGHT</span>
       </div>
       <div className="kl-display-actions" role="group" aria-label="Aksi display">
-        <button type="button" className="kl-key" onClick={() => onView(viewBack(view))}>Exit</button>
-        <button type="button" className="kl-key" onClick={() => onView({ kind: "record" })}>Record</button>
-        <button type="button" className="kl-key" onClick={onEnter}>Enter</button>
-        <button type="button" className="kl-key" onClick={() => onConsoleAction("clear")}>Clear</button>
+        <button type="button" className="kl-key kl-action-key" onClick={() => onView(viewBack(view))}>
+          EXIT
+        </button>
+        <button type="button" className="kl-key kl-action-key" onClick={() => onView({ kind: "record" })}>
+          RECORD
+        </button>
+        <button type="button" className="kl-key kl-action-key" onClick={onEnter}>
+          ENTER
+        </button>
+        <button type="button" className="kl-key kl-action-key" onClick={() => onConsoleAction("clear")}>
+          CLEAR
+        </button>
       </div>
     </div>
   );

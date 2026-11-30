@@ -17,6 +17,17 @@ export interface FaderDefinition {
   disabled: boolean;
 }
 
+export function formatFixtureChannelButton(
+  slot: number | null,
+  definition: FaderDefinition,
+): string {
+  if (definition.channel === null) return definition.label;
+  if (definition.disabled || slot === null || !Number.isFinite(slot)) return "-";
+  const safeSlot = Math.round(clamp(slot, 1, 16));
+  const address = (safeSlot - 1) * MAX_FIXTURE_CHANNEL + definition.channel;
+  return String(Math.round(clamp(address, 1, 512))).padStart(3, "0");
+}
+
 export function faderDefinitions(
   mode: ConsoleMode,
   bank: number,

@@ -6,7 +6,7 @@ import { ShowManager } from "./components/ShowManager";
 import { StagePreview } from "./components/StagePreview";
 import { useKinglight } from "./hooks/useKinglight";
 import { commands } from "./ipc";
-import { HOME_VIEW, type DisplayView, type EncoderPair } from "./lib/console";
+import { HOME_VIEW, viewBack, type DisplayView, type EncoderPair } from "./lib/console";
 import { formatError } from "./lib/format";
 
 type DialogName = "show" | "artnet" | "dmx";
@@ -33,75 +33,11 @@ export default function App() {
     return () => document.removeEventListener("fullscreenchange", onFullscreenChange);
   }, []);
 
-  const dispatch = useCallback(
-    (action: string, slot?: number, source?: number) => {
-      void kinglight.run(`console-${action}`, () =>
-        commands.consoleAction(action, slot, source),
-      );
-    },
-    [kinglight],
-  );
-
-  const handleSlot = useCallback(
-    (slot: number) => {
-      if (view.kind === "record") {
-        dispatch("record", slot);
-        setView(HOME_VIEW);
-        return;
-      }
-      if (view.kind === "operation") {
-        const { action, source } = view;
-        if ((action === "copy" || action === "move") && source === undefined) {
-          setView({ kind: "operation", action, source: slot });
-          return;
-        }
-        dispatch(action, slot, source);
-        setView(HOME_VIEW);
-        return;
-      }
-      dispatch("locate", slot);
-    },
-    [dispatch, view],
-  );
-
-  const handleEnter = useCallback(() => {
-    if (view.kind === "record" || view.kind === "operation") {
-      kinglight.notify("error", "Pilih slot pada panel konsol.");
-      return;
-    }
-    if (view.kind === "operation-pick") {
-      document.querySelector<HTMLButtonElement>('[aria-label="Copy atau Include"] button')?.focus();
-      return;
-    }
-    if (view.kind === "shape-menu" || view.kind === "shape-category") {
-      setView({ kind: "shape-edit", category: "Tilt/Pan" });
-      return;
-    }
-    if (view.kind === "shape-edit") {
-      setView({ kind: "shape-params", category: view.category });
-      setEncoderPair("size-speed");
-      return;
-    }
-    if (view.kind === "shape-params") {
-      if (kinglight.frame) {
-        const active = kinglight.frame.shapePlaying;
-        void kinglight.run(active ? "shape-stop" : "shape-play", () =>
-          commands.shapePlay(!active),
-        );
-      }
-      return;
-    }
-    if (view.kind === "time") {
-      setView(HOME_VIEW);
-      setEncoderPair("pan-tilt");
-      return;
-    }
-    if (view.kind === "setup") {
-      setDialog("show");
-      return;
-    }
-    dispatch("locate");
-  }, [dispatch, kinglight, view]);
+  const applyView = useCallback((next: DisplayView) => {
+    setView(next);
+    if (next.kind === "shape-params" || next.kind === "time") setEncoderPair("size-speed");
+    else if (next.kind === "home") setEncoderPair("pan-tilt");
+  }, []);
 
   const toggleFullscreen = useCallback(() => {
     const target = document.documentElement;
@@ -115,6 +51,105 @@ export default function App() {
       kinglight.notify("error", `Layar penuh gagal: ${formatError(error)}`);
     });
   }, [kinglight]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "F11") {
+        event.preventDefault();
+        toggleFullscreen();
+        return;
+      }
+      if (dialog !== null) return;
+      const target = event.target as HTMLElement | null;
+      const isTextField =
+        (target instanceof HTMLInputElement &&
+          target.type !== "range" &&
+          target.type !== "checkbox" &&
+          target.type !== "radio" &&
+          target.type !== "button") ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement;
+      if (event.key === "F2" && !isTextField) {
+        event.preventDefault();
+        setCompact((current) => !current);
+        return;
+      }
+      if (event.key === "Escape" && !isTextField && view.kind !== "home") {
+        event.preventDefault();
+        applyView(viewBack(view));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [applyView, dialog, toggleFullscreen, view]);
+
+  const dispatch = useCallback(
+    (action: string, slot?: number, source?: number) => {
+      void kinglight.run(`console-${action}`, () =>
+        commands.consoleAction(action, slot, source),
+      );
+    },
+    [kinglight],
+  );
+
+  const handleSlot = useCallback(
+    (slot: number) => {
+      if (view.kind === "record") {
+        dispatch("record", slot);
+        applyView(HOME_VIEW);
+        return;
+      }
+      if (view.kind === "operation") {
+        const { action, source } = view;
+        if ((action === "copy" || action === "move") && source === undefined) {
+          applyView({ kind: "operation", action, source: slot });
+          return;
+        }
+        dispatch(action, slot, source);
+        applyView(HOME_VIEW);
+        return;
+      }
+      dispatch("locate", slot);
+    },
+    [applyView, dispatch, view],
+  );
+
+  const handleEnter = useCallback(() => {
+    if (view.kind === "record" || view.kind === "operation") {
+      kinglight.notify("error", "Pilih slot pada panel konsol.");
+      return;
+    }
+    if (view.kind === "operation-pick") {
+      document.querySelector<HTMLButtonElement>('[aria-label="Copy atau Include"] button')?.focus();
+      return;
+    }
+    if (view.kind === "shape-menu" || view.kind === "shape-category") {
+      applyView({ kind: "shape-edit", category: "Tilt/Pan" });
+      return;
+    }
+    if (view.kind === "shape-edit") {
+      applyView({ kind: "shape-params", category: view.category });
+      return;
+    }
+    if (view.kind === "shape-params") {
+      if (kinglight.frame) {
+        const active = kinglight.frame.shapePlaying;
+        void kinglight.run(active ? "shape-stop" : "shape-play", () =>
+          commands.shapePlay(!active),
+        );
+      }
+      return;
+    }
+    if (view.kind === "time") {
+      applyView(HOME_VIEW);
+      return;
+    }
+    if (view.kind === "setup") {
+      setDialog("show");
+      return;
+    }
+    dispatch("locate");
+  }, [applyView, dispatch, kinglight, view]);
 
   if (kinglight.loadState === "loading") {
     return (
@@ -146,74 +181,25 @@ export default function App() {
         armed={frame.output.armed}
         blackout={frame.output.blackout}
       />
-      <header className="kl-toolbar">
-        <span className="kl-toolbar-brand">Kinglight</span>
-        <button
-          type="button"
-          className="kl-key kl-toolbar-key"
-          aria-pressed={compact}
-          onClick={() => setCompact((current) => !current)}
-        >
-          {compact ? "Konsol penuh" : "Panggung"}
-        </button>
-        <button type="button" className="kl-toolbar-key kl-key" onClick={() => setDialog("show")}>
-          Shows
-        </button>
-        <button type="button" className="kl-toolbar-key kl-key" onClick={() => setDialog("artnet")}>
-          Art-Net
-        </button>
-        <button
-          type="button"
-          className="kl-toolbar-key kl-key"
-          aria-pressed={fullscreen}
-          onClick={toggleFullscreen}
-        >
-          {fullscreen ? "Keluar layar penuh" : "Layar penuh"}
-        </button>
-        {compact && frame.output.armed ? (
-          <div className="kl-toolbar-live" role="group" aria-label="Kontrol output langsung">
-            <button
-              type="button"
-              className={`kl-key kl-toolbar-key kl-live-key${frame.output.blackout ? " is-on" : ""}`}
-              aria-pressed={frame.output.blackout}
-              onClick={() =>
-                void kinglight.run("blackout", () =>
-                  commands.setBlackout(!frame.output.blackout),
-                )
-              }
-            >
-              Blackout
-            </button>
-            <button
-              type="button"
-              className="kl-key kl-toolbar-key kl-live-stop"
-              onClick={() => void kinglight.run("stop-output", () => commands.stopOutput())}
-            >
-              Stop Output
-            </button>
-          </div>
-        ) : null}
-      </header>
 
       <ConsolePanel
         frame={frame}
         run={kinglight.run}
         compact={compact}
+        fullscreen={fullscreen}
         view={view}
         encoderPair={encoderPair}
         onCompact={setCompact}
-        onView={(next) => {
-          setView(next);
-          if (next.kind === "shape-params") setEncoderPair("size-speed");
-          if (next.kind === "home") setEncoderPair("pan-tilt");
-        }}
+        onToggleFullscreen={toggleFullscreen}
+        onView={applyView}
         onSlot={handleSlot}
         onEnter={handleEnter}
         onConsoleAction={dispatch}
         onPair={setEncoderPair}
         onOpenDialog={setDialog}
       />
-      {kinglight.notice ? (
+
+      {kinglight.notice && !dialog ? (
         <div
           className={`kl-notice${kinglight.notice.kind === "error" ? " is-error" : ""}`}
           role={kinglight.notice.kind === "error" ? "alert" : "status"}
@@ -237,6 +223,17 @@ export default function App() {
             Tutup
           </button>
         </div>
+        {kinglight.notice ? (
+          <div
+            className={`kl-notice kl-dialog-notice${kinglight.notice.kind === "error" ? " is-error" : ""}`}
+            role={kinglight.notice.kind === "error" ? "alert" : "status"}
+          >
+            <span>{kinglight.notice.text}</span>
+            <button type="button" className="kl-key kl-key-mini" onClick={kinglight.clearNotice}>
+              Tutup
+            </button>
+          </div>
+        ) : null}
         <div className="kl-dialog-body">
           {dialog === "show" ? (
             <ShowManager

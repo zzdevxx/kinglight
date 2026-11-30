@@ -26,6 +26,20 @@ const LABELS: Record<ShapeKind, string> = {
   Color: "Color",
 };
 
+const MENU_LABELS: Record<ShapeKind, string> = {
+  Circle: "Circle",
+  CircleTwoWay: "Circle 2 Arah",
+  Figure8: "Figure 8",
+  Spiral: "Spiral",
+  Square: "Square",
+  Diamond: "Diamond",
+  PanSwing: "Pan Swing",
+  TiltSwing: "Tilt Swing",
+  Dimmer: "Dimmer",
+  RGB: "RGB",
+  Color: "Color",
+};
+
 const CATEGORY_KINDS: Record<ShapeCategory, ShapeKind[]> = {
   "Tilt/Pan": [
     "Circle",
@@ -47,6 +61,10 @@ const DIRECTIONS: ShapeDirection[] = ["left", "right", "bounce", "cross"];
 
 export function shapeLabel(kind: string): string {
   return kind in LABELS ? LABELS[kind as ShapeKind] : kind;
+}
+
+export function shapeMenuLabel(kind: string): string {
+  return kind in MENU_LABELS ? MENU_LABELS[kind as ShapeKind] : kind;
 }
 
 export function shapeKindList(): string[] {

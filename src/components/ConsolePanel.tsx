@@ -3,7 +3,13 @@ import { DisplayPanel } from "./DisplayPanel";
 import { EncoderDeck } from "./EncoderDeck";
 import { commands } from "../ipc";
 import type { DisplayView, EncoderPair } from "../lib/console";
-import { faderDefinitions, MASTER_ATTRIBUTE, SLOT_NUMBERS, type ConsoleMode } from "../lib/faders";
+import {
+  faderDefinitions,
+  formatFixtureChannelButton,
+  MASTER_ATTRIBUTE,
+  SLOT_NUMBERS,
+  type ConsoleMode,
+} from "../lib/faders";
 import { clamp } from "../lib/format";
 import type { FrameSnapshot, RunCommand } from "../types";
 
@@ -11,9 +17,11 @@ interface ConsolePanelProps {
   frame: FrameSnapshot;
   run: RunCommand;
   compact: boolean;
+  fullscreen: boolean;
   view: DisplayView;
   encoderPair: EncoderPair;
   onCompact: (compact: boolean) => void;
+  onToggleFullscreen: () => void;
   onView: (view: DisplayView) => void;
   onSlot: (slot: number) => void;
   onEnter: () => void;
@@ -24,11 +32,10 @@ interface ConsolePanelProps {
 
 const PAGES = [1, 2, 3, 4, 5, 6];
 const GROUPS = [
-  { value: 0, label: "Off" },
-  { value: 1, label: "A" },
-  { value: 2, label: "B" },
-  { value: 3, label: "C" },
-  { value: 4, label: "D" },
+  { value: 1, label: "GROUP A" },
+  { value: 2, label: "GROUP B" },
+  { value: 3, label: "GROUP C" },
+  { value: 4, label: "GROUP D" },
 ];
 
 function toByte(value16: number | undefined): number {
@@ -40,9 +47,11 @@ export function ConsolePanel({
   frame,
   run,
   compact,
+  fullscreen,
   view,
   encoderPair,
   onCompact,
+  onToggleFullscreen,
   onView,
   onSlot,
   onEnter,
@@ -52,7 +61,9 @@ export function ConsolePanel({
 }: ConsolePanelProps) {
   const [mode, setMode] = useState<ConsoleMode>("fixture");
   const definitions = faderDefinitions(mode, frame.channelBank, frame.activePage);
-  const noFixture = mode === "fixture" && !frame.fixtures.some((fixture) => fixture.selected);
+  const selectedFixture = frame.fixtures.find((fixture) => fixture.selected) ?? null;
+  const selectedSlot = selectedFixture ? selectedFixture.slot : null;
+  const noFixture = mode === "fixture" && selectedFixture === null;
   const awaitingSlot = view.kind === "record" || view.kind === "operation";
   const levels = frame.playbackLevels ?? [];
   const channels = frame.channelValues ?? [];
@@ -62,44 +73,44 @@ export function ConsolePanel({
     void run(attribute, () => commands.setFader(attribute, byte * 257));
   };
 
+  const masterByte = toByte(frame.master);
+
   return (
     <section className={`console-deck${compact ? " is-compact" : ""}`} aria-label="Konsol Kinglight">
       <div className="console-faders" aria-hidden={compact}>
         <div className="console-row console-top-row">
-          <div className="console-cluster" role="group" aria-label="Mode konsol">
+          <div className="console-cluster console-mode-cluster" role="group" aria-label="Mode dan bank channel">
             <button
               type="button"
-              className="kl-key kl-key-blue"
-              aria-pressed={mode === "fixture"}
-              onClick={() => setMode("fixture")}
-            >
-              Fixture
-            </button>
-            <button
-              type="button"
-              className="kl-key kl-key-blue"
+              className={`kl-key kl-mode-toggle ${mode === "fixture" ? "is-fixture" : "is-playback"}`}
               aria-pressed={mode === "playback"}
-              onClick={() => setMode("playback")}
+              title="Klik untuk beralih mode FIXTURE / PLAYBACK"
+              onClick={() => setMode((current) => (current === "fixture" ? "playback" : "fixture"))}
             >
-              Playback
+              {mode === "fixture" ? "FIXTURE" : "PLAYBACK"}
             </button>
-            <button
-              type="button"
-              className="kl-key kl-key-blue"
-              aria-pressed={frame.channelBank === 1}
-              onClick={() => void run("bank", () => commands.setBank(1))}
-            >
-              1-16
-            </button>
-            <button
-              type="button"
-              className="kl-key kl-key-blue"
-              aria-pressed={frame.channelBank === 2}
-              onClick={() => void run("bank", () => commands.setBank(2))}
-            >
-              17-32
-            </button>
+            <div className="kl-bank-stack" role="group" aria-label="Bank channel">
+              <button
+                type="button"
+                className="kl-key kl-bank-pill"
+                aria-pressed={frame.channelBank === 1}
+                onClick={() => void run("bank", () => commands.setBank(1))}
+              >
+                <span className="kl-pill-dot" aria-hidden="true" />
+                <span>1-16</span>
+              </button>
+              <button
+                type="button"
+                className="kl-key kl-bank-pill"
+                aria-pressed={frame.channelBank === 2}
+                onClick={() => void run("bank", () => commands.setBank(2))}
+              >
+                <span className="kl-pill-dot" aria-hidden="true" />
+                <span>17-32</span>
+              </button>
+            </div>
           </div>
+
           <div className="console-cluster page-keys" role="group" aria-label="Halaman playback">
             <span className="cluster-label">PLAYBACK PAGE</span>
             <div className="page-key-row">
@@ -107,7 +118,7 @@ export function ConsolePanel({
                 <button
                   key={page}
                   type="button"
-                  className="kl-key kl-key-blue kl-key-mini num"
+                  className="kl-key kl-key-blue kl-page-key num"
                   aria-pressed={frame.activePage === page}
                   onClick={() => void run("page", () => commands.setPage(page))}
                 >
@@ -116,81 +127,84 @@ export function ConsolePanel({
               ))}
             </div>
           </div>
+
           <div className="console-cluster operation-keys" role="group" aria-label="Operasi programmer">
             <button
               type="button"
-              className="kl-key kl-key-blue"
+              className="kl-key kl-key-blue kl-op-key"
               onClick={() => onView({ kind: "operation", action: "move" })}
             >
-              Move
+              MOVE
             </button>
             <button
               type="button"
-              className="kl-key kl-key-blue"
+              className="kl-key kl-key-blue kl-op-key kl-op-twoline"
               onClick={() => onView({ kind: "operation-pick" })}
             >
-              Copy/Inc
+              <span>COPY</span>
+              <span>INCLUDE</span>
             </button>
             <button
               type="button"
-              className="kl-key kl-key-blue"
+              className="kl-key kl-key-blue kl-op-key kl-op-twoline"
               onClick={() => onView({ kind: "operation", action: "delete" })}
             >
-              Del/Off
+              <span>DELETE</span>
+              <span>OFF</span>
             </button>
             <button
               type="button"
-              className="kl-key kl-key-blue"
+              className="kl-key kl-key-blue kl-op-key"
               onClick={() => onView({ kind: "time" })}
             >
-              Time
+              TIME
             </button>
             <button
               type="button"
-              className="kl-key kl-key-blue"
-              onClick={() => {
-                onView({ kind: "shape-menu" });
-                onCompact(true);
-              }}
+              className="kl-key kl-key-blue kl-op-key"
+              onClick={() => onView({ kind: "shape-menu" })}
             >
-              Shape
+              SHAPE
             </button>
             <button
               type="button"
-              className="kl-key kl-key-blue"
+              className="kl-key kl-key-blue kl-op-key"
               onClick={() => onView({ kind: "setup" })}
             >
-              Setup
+              SETUP
             </button>
           </div>
         </div>
 
         <div className="console-row console-group-row">
           <div className="console-cluster" role="group" aria-label="Grup fixture">
-            {GROUPS.map((group) => (
-              <button
-                key={group.label}
-                type="button"
-                className="kl-key kl-key-blue kl-key-mini"
-                aria-pressed={frame.activeGroup === group.value}
-                onClick={() => void run("group", () => commands.setGroup(group.value))}
-              >
-                {group.label}
-              </button>
-            ))}
+            {GROUPS.map((group) => {
+              const pressed = frame.activeGroup === group.value;
+              return (
+                <button
+                  key={group.value}
+                  type="button"
+                  className="kl-key kl-key-blue kl-group-key"
+                  aria-pressed={pressed}
+                  onClick={() => void run("group", () => commands.setGroup(pressed ? 0 : group.value))}
+                >
+                  {group.label}
+                </button>
+              );
+            })}
             <button
               type="button"
-              className="kl-key kl-key-blue kl-key-mini"
+              className="kl-key kl-key-blue kl-group-util"
               onClick={() => onConsoleAction("select_all")}
             >
-              Sel
+              ALL
             </button>
             <button
               type="button"
-              className="kl-key kl-key-blue kl-key-mini"
+              className="kl-key kl-key-blue kl-group-util"
               onClick={() => onConsoleAction("locate")}
             >
-              Loc
+              LOC
             </button>
           </div>
         </div>
@@ -198,11 +212,12 @@ export function ConsolePanel({
         <div className="console-row kl-unit-row">
           <button
             type="button"
-            className={`kl-key kl-unit-key kl-blackout${frame.output.blackout ? " is-on" : ""}`}
+            className={`kl-key kl-blackout${frame.output.blackout ? " is-on" : ""}`}
             aria-pressed={frame.output.blackout}
             onClick={() => void run("blackout", () => commands.setBlackout(!frame.output.blackout))}
           >
-            BLACKOUT
+            <span>BLACK</span>
+            <span>OUT</span>
           </button>
           {SLOT_NUMBERS.map((slot) => {
             const selected = frame.fixtures.some((fixture) => fixture.slot === slot && fixture.selected);
@@ -212,8 +227,14 @@ export function ConsolePanel({
                 key={slot}
                 type="button"
                 className={`kl-key kl-unit-key num ${slot <= 12 ? "is-standard" : "is-extended"}${selected ? " is-selected" : ""}${cued ? " is-cued" : ""}`}
-                aria-pressed={selected}
-                aria-label={awaitingSlot ? `Pilih slot ${slot}` : `Unit ${slot}`}
+                {...(mode === "fixture" && !awaitingSlot ? { "aria-pressed": selected } : {})}
+                aria-label={
+                  awaitingSlot
+                    ? `Pilih slot target ${slot}`
+                    : mode === "playback"
+                      ? `Slot playback ${slot}`
+                      : `Unit ${slot}`
+                }
                 onClick={() => {
                   if (awaitingSlot) {
                     onSlot(slot);
@@ -224,7 +245,8 @@ export function ConsolePanel({
                   }
                 }}
               >
-                {String(slot).padStart(2, "0")}
+                <span className="kl-unit-led" aria-hidden="true" />
+                <span className="kl-unit-num">{slot}</span>
               </button>
             );
           })}
@@ -233,38 +255,47 @@ export function ConsolePanel({
         <div className="kl-fader-bank" role="group" aria-label="Master dan 16 fader">
           <div className="kl-fader-strip is-master">
             <output className="kl-fader-value num" aria-label="Master value">
-              {String(toByte(frame.master)).padStart(3, "0")}
+              {masterByte}
             </output>
             <input
-              className="kl-fader-track"
+              className="kl-fader-track is-master-track"
               type="range"
               min={0}
               max={255}
               step={1}
-              value={toByte(frame.master)}
+              value={masterByte}
               aria-label="Fader master"
               onChange={(event) => sendByte(MASTER_ATTRIBUTE, Number(event.target.value))}
             />
             <button
               type="button"
-              className="kl-key kl-fader-key"
+              className="kl-key kl-fader-key is-full-btn"
               onClick={() => sendByte(MASTER_ATTRIBUTE, 255)}
             >
-              MSTR
+              FULL
             </button>
           </div>
           {definitions.map((definition) => {
+            const channelIdx =
+              definition.channel !== null ? definition.channel - 1 : definition.index;
             const byte =
               definition.channel === null
                 ? toByte(levels[definition.index])
-                : channels[definition.index] ?? 0;
+                : channels[channelIdx] ?? 0;
+            const clampedByte = Math.round(clamp(byte, 0, 255));
             const unavailable = definition.disabled || noFixture;
+            const buttonLabel = formatFixtureChannelButton(selectedSlot, definition);
+            const readoutText = definition.disabled
+              ? "---"
+              : noFixture
+                ? "0"
+                : String(clampedByte);
+            const isUnassigned = buttonLabel === "-";
+
             return (
               <div className="kl-fader-strip" key={definition.key}>
                 <output className="kl-fader-value num" aria-label={`${definition.label} value`}>
-                  {unavailable
-                    ? "---"
-                    : String(Math.round(clamp(byte, 0, 255))).padStart(3, "0")}
+                  {readoutText}
                 </output>
                 <input
                   className="kl-fader-track"
@@ -272,7 +303,7 @@ export function ConsolePanel({
                   min={0}
                   max={255}
                   step={1}
-                  value={Math.round(clamp(byte, 0, 255))}
+                  value={unavailable ? 0 : clampedByte}
                   disabled={unavailable}
                   aria-label={`Fader ${definition.label}`}
                   onChange={(event) => {
@@ -288,34 +319,24 @@ export function ConsolePanel({
                 />
                 <button
                   type="button"
-                  className="kl-key kl-fader-key"
+                  className={`kl-key kl-fader-key num${isUnassigned ? " is-unassigned" : ""}`}
                   disabled={unavailable}
-                  aria-label={`Tombol ${definition.label}`}
+                  aria-label={`Tombol ${buttonLabel}`}
                   onClick={() => {
                     if (mode === "fixture") {
-                      void run(`fixture-${definition.index + 1}`, () =>
-                        commands.selectFixture(definition.index + 1),
-                      );
+                      sendByte(definition.attribute, clampedByte > 0 ? 0 : 255);
                     } else if (definition.slot !== null) {
                       if (awaitingSlot) onSlot(definition.slot);
                       else onConsoleAction("locate", definition.slot);
                     }
                   }}
                 >
-                  {definition.label}
+                  {buttonLabel}
                 </button>
               </div>
             );
           })}
         </div>
-        <button
-          type="button"
-          className="kl-compact-handle"
-          aria-label="Tampilkan panggung penuh"
-          onClick={() => onCompact(true)}
-        >
-          Panggung
-        </button>
       </div>
 
       <aside className="console-side">
@@ -323,6 +344,8 @@ export function ConsolePanel({
           frame={frame}
           run={run}
           view={view}
+          encoderPair={encoderPair}
+          onPair={onPair}
           onView={onView}
           onSlot={onSlot}
           onEnter={onEnter}
@@ -330,12 +353,58 @@ export function ConsolePanel({
           onOpenDialog={onOpenDialog}
         />
         <EncoderDeck frame={frame} run={run} pair={encoderPair} onPair={onPair} />
-        {compact ? (
-          <button type="button" className="kl-compact-handle" onClick={() => onCompact(false)}>
-            Konsol penuh
-          </button>
-        ) : null}
       </aside>
+
+      <footer className={`console-footer${frame.output.armed ? " has-live-output" : ""}`} role="toolbar" aria-label="Utilitas konsol">
+        <button
+          type="button"
+          className="kl-footer-pill is-mode-pill"
+          aria-pressed={!compact}
+          title="Beralih antara Compact dan Konsol Penuh (F2)"
+          onClick={() => onCompact(!compact)}
+        >
+          {compact ? "Konsol penuh" : "Compact"}
+        </button>
+        <button type="button" className="kl-footer-pill" onClick={() => onOpenDialog("show")}>
+          Shows
+        </button>
+        <button type="button" className="kl-footer-pill" onClick={() => onOpenDialog("artnet")}>
+          Art-Net
+        </button>
+        <button type="button" className="kl-footer-pill" onClick={() => onOpenDialog("dmx")}>
+          DMX
+        </button>
+        <button
+          type="button"
+          className="kl-footer-pill"
+          aria-pressed={fullscreen}
+          title="Layar penuh (F11)"
+          onClick={onToggleFullscreen}
+        >
+          {fullscreen ? "Keluar" : "Layar penuh"}
+        </button>
+        {frame.output.armed ? (
+          <div className="kl-footer-live" role="group" aria-label="Kontrol output langsung">
+            <button
+              type="button"
+              className={`kl-footer-pill kl-footer-bo${frame.output.blackout ? " is-on" : ""}`}
+              aria-pressed={frame.output.blackout}
+              onClick={() =>
+                void run("blackout", () => commands.setBlackout(!frame.output.blackout))
+              }
+            >
+              BO
+            </button>
+            <button
+              type="button"
+              className="kl-footer-pill kl-footer-stop"
+              onClick={() => void run("stop-output", () => commands.stopOutput())}
+            >
+              Stop
+            </button>
+          </div>
+        ) : null}
+      </footer>
     </section>
   );
 }

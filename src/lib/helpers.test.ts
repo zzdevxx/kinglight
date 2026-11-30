@@ -2,11 +2,16 @@ import { describe, expect, it } from "vitest";
 import {
   applyEncoderStep,
   encoderDisplayValue,
+  encoderPlateValue,
   encoderTargets,
+  fixtureChannelRows,
+  fixtureDmxStart,
+  formatDmxAddress,
   HOME_VIEW,
+  nextEncoderPair,
   viewBack,
 } from "./console";
-import { faderDefinitions } from "./faders";
+import { faderDefinitions, formatFixtureChannelButton } from "./faders";
 import { byteTo16, clamp16, formatChannelValue, formatError } from "./format";
 import {
   categoryForKind,
@@ -20,6 +25,7 @@ import {
   shapeCategoryList,
   shapeKindList,
   shapeLabel,
+  shapeMenuLabel,
   sizeToDisplay,
   spreadToDisplay,
 } from "./shapes";
@@ -175,6 +181,7 @@ describe("console menu helpers", () => {
 
   it("assigns encoder pairs and clamps shape parameter ticks", () => {
     expect(encoderTargets("pan-tilt")).toEqual(["pan", "tilt"]);
+    expect(encoderTargets("size-speed")).toEqual(["size", "speed"]);
     expect(encoderTargets("rep-spr")).toEqual(["repeat", "spread"]);
     const params = defaultShapeParams();
     expect(sizeToDisplay(applyEncoderStep(params, "size", 1, "normal").size)).toBe(26);
@@ -193,5 +200,73 @@ describe("console menu helpers", () => {
     expect(
       encoderDisplayValue("repeat", { ...params, repeat: 0 }, null, null),
     ).toBe("0/360");
+  });
+
+  it("computes fixture DMX start address, channel table rows, and fader button labels", () => {
+    expect(fixtureDmxStart(1)).toBe(1);
+    expect(fixtureDmxStart(12)).toBe(89);
+    expect(formatDmxAddress(89)).toBe("089");
+
+    const dmx = new Array<number>(512).fill(0);
+    dmx[88] = 255;
+    dmx[89] = 128;
+    dmx[95] = 64;
+    const rows = fixtureChannelRows(12, dmx);
+    expect(rows).toHaveLength(8);
+    expect(rows[0]).toEqual({ index: 0, channel: 1, address: 89, name: "Dimmer", value: 255 });
+    expect(rows[1]).toEqual({ index: 1, channel: 2, address: 90, name: "Pan", value: 128 });
+    expect(rows[7]).toEqual({ index: 7, channel: 8, address: 96, name: "Blue", value: 64 });
+
+    const defs = faderDefinitions("fixture", 1, 1);
+    expect(formatFixtureChannelButton(null, defs[0])).toBe("-");
+    expect(formatFixtureChannelButton(12, defs[0])).toBe("089");
+    expect(formatFixtureChannelButton(12, defs[7])).toBe("096");
+    expect(formatFixtureChannelButton(12, defs[8])).toBe("-");
+
+    const playDefs = faderDefinitions("playback", 1, 1);
+    expect(formatFixtureChannelButton(12, playDefs[0])).toBe("01");
+  });
+
+  it("formats spaced shape menu labels, encoder plate values, and encoder pair cycling", () => {
+    expect(shapeMenuLabel("CircleTwoWay")).toBe("Circle 2 Arah");
+    expect(shapeMenuLabel("Figure8")).toBe("Figure 8");
+    expect(shapeMenuLabel("PanSwing")).toBe("Pan Swing");
+    expect(shapeMenuLabel("TiltSwing")).toBe("Tilt Swing");
+
+    const params = defaultShapeParams();
+    expect(encoderPlateValue("pan", params, 32768, 32768)).toBe("32768");
+    expect(encoderPlateValue("size", params, null, null)).toBe("25");
+    expect(encoderPlateValue("speed", params, null, null)).toBe("6");
+    expect(encoderPlateValue("repeat", params, null, null)).toBe("180");
+    expect(encoderPlateValue("spread", params, null, null)).toBe("63");
+
+    expect(nextEncoderPair("pan-tilt")).toBe("size-speed");
+    expect(nextEncoderPair("size-speed")).toBe("rep-spr");
+    expect(nextEncoderPair("rep-spr")).toBe("pan-tilt");
+  });
+
+  it("handles fallback channelValues, clamping, and non-finite fixture slots safely", () => {
+    expect(fixtureDmxStart(Number.NaN)).toBe(1);
+    expect(fixtureDmxStart(0)).toBe(1);
+    expect(fixtureDmxStart(16)).toBe(121);
+    expect(fixtureDmxStart(99)).toBe(121);
+    expect(formatDmxAddress(0)).toBe("001");
+    expect(formatDmxAddress(999)).toBe("512");
+
+    const fallbackRows = fixtureChannelRows(1, [], [-5, 128.6, 300]);
+    expect(fallbackRows[0].value).toBe(0);
+    expect(fallbackRows[1].value).toBe(129);
+    expect(fallbackRows[2].value).toBe(255);
+    expect(fallbackRows[7].value).toBe(0);
+
+    const defs = faderDefinitions("fixture", 1, 1);
+    expect(formatFixtureChannelButton(Number.NaN, defs[0])).toBe("-");
+    expect(formatFixtureChannelButton(16, defs[7])).toBe("128");
+    expect(formatFixtureChannelButton(20, defs[0])).toBe("121");
+
+    expect(viewBack(HOME_VIEW)).toEqual(HOME_VIEW);
+    expect(viewBack({ kind: "setup" })).toEqual(HOME_VIEW);
+    expect(viewBack({ kind: "time" })).toEqual(HOME_VIEW);
+    expect(viewBack({ kind: "operation", action: "copy" })).toEqual(HOME_VIEW);
   });
 });
