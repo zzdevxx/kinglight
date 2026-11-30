@@ -1,5 +1,19 @@
 # Changelog Kinglight
 
+## Unreleased (Pasca-v0.2.0)
+
+Catatan: Biner dan tag rilis `v0.2.0` tetap berada pada commit `90cccb6`. Perubahan di bawah berasal dari commit `d1f7fd9` pada branch `main` sebelum rilis biner berikutnya.
+
+### Diubah
+
+- Preview panggung Three.js menggunakan dual-cone beam shader (inti dan selubung luar) dengan emitter tip dan emitter lens aditif, clip lantai, serta proyeksi floor spot elips (`projectBeamFloorSpot`) saat beam mengarah ke bawah.
+- Kontrol kamera panggung menambahkan menu `Tampilan` dengan preset `Depan`, `Samping`, dan `Atas`, serta tombol jeda render.
+- Panel konsol, display, dan encoder deck diperhalus: tombol fader fixture menampilkan alamat DMX 3 digit saat unit dipilih, tabel 8 kanal DMX tersedia pada tampilan utama display, tombol pasangan encoder berputar (`PAN/TILT`, `SIZE/BPM`, `REP/SPR`) dengan readout pelat encoder terpisah, dan label menu shape memakai spasi (`Circle 2 Arah`, `Figure 8`, `Pan Swing`, `Tilt Swing`).
+
+### Ditambahkan
+
+- Pintasan keyboard konsol: `F2` untuk toggle mode compact, `F11` untuk layar penuh, dan `Escape` untuk kembali satu langkah di menu display atau menutup menu tampilan panggung.
+
 ## 0.2.0 - 2026-11-26
 
 ### Diubah

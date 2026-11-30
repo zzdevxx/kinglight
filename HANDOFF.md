@@ -1,6 +1,6 @@
 # Handoff Kinglight
 
-Diperbarui 2026-11-26. Remake v0.2.0 selesai, dirilis, dan disinkronkan ke tiga remote. Portal live menampilkan metadata dan aset yang terverifikasi. Art-Net hanya diuji ke receiver lokal; node fisik belum diuji. Installer tidak ditandatangani.
+Diperbarui 2026-11-30. Rilis `v0.2.0` (biner installer NSIS, arsip portable ZIP, dan tag `v0.2.0`) tetap berada pada commit `90cccb6`. Branch `main` telah menerima penyempurnaan pasca-v0.2.0 pada commit `d1f7fd9` (shader beam dual-cone, proyeksi floor spot, preset kamera panggung, penyempurnaan encoder/fader, dan pintasan `F2`/`F11`/`Escape`) yang terverifikasi di build lokal dan belum dibuatkan tag/biner rilis baru. Portal unduhan aktif pada `https://zzdree.my.id/kinglight/`. Art-Net hanya diuji ke receiver lokal; node fisik belum diuji. Installer tidak ditandatangani.
 
 ## Arah yang ditetapkan pemilik
 
@@ -18,6 +18,6 @@ Perubahan hanya di dua repo Kinglight. ZZLUXORA dan referensi lain tetap read-on
 
 [DESIGN.md](DESIGN.md) menjelaskan remake. [PROGRESS.md](PROGRESS.md) menyimpan bukti pengujian. [docs/IPC-CONTRACT.md](docs/IPC-CONTRACT.md) menjadi kontrak implementasi. PRD, blueprint dan roadmap awal menyimpan konteks proposal; keputusan yang sudah diambil di sini menggantikan daftar persetujuan tertunda di dokumen awal.
 
-## Verifikasi rilis v0.2.0
+## Verifikasi rilis v0.2.0 dan branch main terkini
 
-Build Tauri berasal dari commit `90cccb67b3dc3504926fbb1c2b6673c0af0b3b46`. Tes Rust, frontend, portal, native UI, dan Art-Net loopback lulus. Unduhan ulang installer dan portable ZIP cocok ukuran serta SHA-256 dengan snapshot. HEAD kedua repo sama di GitLab, Codeberg, dan GitHub; tag `v0.2.0` menunjuk commit build di ketiga remote. Verifier portal live lulus seluruh pemeriksaan.
+Build Tauri dan biner rilis `v0.2.0` berasal dari commit `90cccb67b3dc3504926fbb1c2b6673c0af0b3b46`, dengan tag `v0.2.0` pada ketiga remote dan unduhan installer/portable ZIP cocok ukuran serta SHA-256 terhadap snapshot `docs/contracts/release.json`. Penyempurnaan pasca-v0.2.0 pada commit `d1f7fd95721ff8fe53acd658404d1aaea0ca42c8` (dual-cone beam shader, floor spot projection, preset kamera `front`/`side`/`top`, label alamat DMX fader, encoder plate dan rotasi pair, serta pintasan keyboard `F2`/`F11`/`Escape`) telah diverifikasi melalui `npx tsc --noEmit`, 30 tes Vitest, `npm run build`, 34 tes Cargo (`16` library + `18` kontrak native), dan audit anti-slop strict. Portal live berada di `https://zzdree.my.id/kinglight/`.

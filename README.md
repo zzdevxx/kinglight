@@ -2,7 +2,7 @@
 
 Simulator konsol lighting untuk Windows, dengan preview beam dan output Art-Net native. Panel direkonstruksi dari video acuan pemilik: konsol biru, master dan 16 fader, enam playback page, display shape dan encoder A/B.
 
-[Unduh aplikasi](https://zzdevxx.github.io/kinglight-download/) · [Rilis](https://github.com/zzdevxx/kinglight/releases/latest)
+[Unduh aplikasi](https://zzdree.my.id/kinglight/) · [Rilis](https://github.com/zzdevxx/kinglight/releases/latest)
 
 ## Memakai simulator
 

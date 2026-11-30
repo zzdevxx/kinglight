@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
-const base = process.argv[2] || 'https://zzdevxx.github.io/kinglight-download/';
+const base = process.argv[2] || 'https://zzdree.my.id/kinglight/';
 const expected = JSON.parse(readFileSync(new URL('../docs/contracts/release.json', import.meta.url), 'utf8'));
 const version = readFileSync(new URL('../VERSION', import.meta.url), 'utf8').trim();
 const revision = Date.now().toString();

@@ -1,6 +1,23 @@
 # Progres Kinglight
 
-Diperbarui: 2026-11-26.
+Diperbarui: 2026-11-30.
+
+## Progres pasca-v0.2.0 (commit d1f7fd9)
+
+Status: penyempurnaan frontend dan panggung 3D pada commit `d1f7fd95721ff8fe53acd658404d1aaea0ca42c8` (`d1f7fd9`) terverifikasi lulus pemeriksaan tipe, unit test, build frontend, tes Cargo, dan audit anti-slop strict. Tag `v0.2.0` serta artefak installer NSIS dan portable ZIP yang dipublikasikan tetap menunjuk commit build `90cccb6` (`90cccb67b3dc3504926fbb1c2b6673c0af0b3b46`). URL portal unduhan diperbarui ke `https://zzdree.my.id/kinglight/`.
+
+Perubahan utama pada commit `d1f7fd9`:
+1. Preview panggung Three.js: dual-cone beam shader (`core` dan `outer`), emitter tip dan lens aditif, clip lantai `STAGE_FLOOR_Y`, proyeksi floor spot elips (`projectBeamFloorSpot`), menu preset kamera `Depan`/`Samping`/`Atas` (`CAMERA_PRESETS`), dan kontrol jeda render.
+2. Konsol, display, dan encoder: label tombol fader fixture menampilkan alamat DMX 3 digit, display home menampilkan tabel 8 kanal DMX unit terpilih, encoder deck memisahkan pelat nilai ringkas (`encoderPlateValue`) serta rotasi pasangan encoder (`nextEncoderPair`), dan label menu shape memakai spasi.
+3. Pintasan keyboard: `F2` (toggle compact), `F11` (layar penuh), dan `Escape` (kembali satu langkah pada tampilan display atau menutup menu kamera).
+
+| Pengujian (commit d1f7fd9 + pembaruan dokumen) | Hasil teramati |
+|---|---|
+| `npx tsc --noEmit` | Lulus tanpa error tipe |
+| `npm test` | 30 tes Vitest lulus (2 file tes: `helpers.test.ts`, `stage.test.ts`); 0 gagal |
+| `npm run build` | TypeScript dan Vite production build lulus |
+| `cargo test --manifest-path src-tauri/Cargo.toml` | 34 tes Cargo lulus (16 tes library + 18 tes kontrak native); 0 gagal |
+| Anti-slop strict | 0 error, 0 warning |
 
 ## Bukti remake v0.2.0
 
@@ -99,7 +116,7 @@ Tes kalibrasi panggung: lima tes lulus. Generator metadata diuji dengan dua arte
 | Installer | `Kinglight_0.1.0_x64-setup.exe`, 2.102.443 byte |
 | SHA-256 | `fcf8ec0aa03411d803a56d255671368bd84d162b251dcc0a1308790e5ffb4525` |
 | GitHub Release | `https://github.com/zzdevxx/kinglight/releases/tag/v0.1.0` |
-| Portal live | `https://zzdevxx.github.io/kinglight-download/` |
+| Portal live | `https://zzdree.my.id/kinglight/` |
 | Hash Unduhan | installer yang diunduh ulang dari GitHub Release memiliki SHA-256 sama dengan lokal dan portal |
 | Sinkronisasi | HEAD lokal sama dengan `origin`, `codeberg`, `github` untuk kedua repo |
 
