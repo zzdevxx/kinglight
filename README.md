@@ -1,5 +1,12 @@
 # Kinglight
 
+[![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri&logoColor=white)](https://tauri.app/)
+[![Rust](https://img.shields.io/badge/Rust-stable-000000?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
+[![Three.js](https://img.shields.io/badge/Three.js-000000?style=flat-square&logo=threedotjs&logoColor=white)](https://threejs.org/)
+[![Art-Net](https://img.shields.io/badge/Art--Net-DMX512-orange?style=flat-square)](https://art-net.org.uk/)
+[![License](https://img.shields.io/badge/license-MIT-success?style=flat-square)](LICENSE)
+
 Simulator konsol lighting untuk Windows, dengan preview beam dan output Art-Net native. Panel direkonstruksi dari video acuan pemilik: konsol biru, master dan 16 fader, enam playback page, display shape dan encoder A/B.
 
 [Unduh aplikasi](https://zzdree.my.id/kinglight/) · [Rilis](https://github.com/zzdevxx/kinglight/releases/latest)
