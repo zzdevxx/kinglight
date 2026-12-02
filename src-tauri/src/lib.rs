@@ -4,7 +4,8 @@ pub mod engine;
 pub mod model;
 pub mod storage;
 
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock as StdRwLock};
 use std::time::Duration;
 
@@ -22,6 +23,11 @@ pub const ARTNET_PORT: u16 = 6454;
 pub const ENGINE_TICK_MS: u64 = 20;
 pub const PUBLISH_INTERVAL: Duration = Duration::from_micros(33_333);
 pub const OUTPUT_INTERVAL: Duration = Duration::from_micros(33_333);
+
+const DATA_DIR_ENV: &str = "KINGLIGHT_DATA_DIR";
+const APP_NAME: &str = "kinglight";
+const PORTABLE_REPO_DIR: &str = "src-tauri";
+const SHOWS_DIR: &str = "shows";
 
 pub struct Runtime {
     engine: Arc<Engine>,
@@ -143,15 +149,69 @@ impl Runtime {
     }
 }
 
+fn is_repo_root(dir: &Path) -> bool {
+    if !dir.join(PORTABLE_REPO_DIR).is_dir() {
+        return false;
+    }
+    let manifest = dir.join("package.json");
+    let Ok(text) = fs::read_to_string(&manifest) else {
+        return false;
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    json.get("name").and_then(|value| value.as_str()) == Some(APP_NAME)
+}
+
+// Shows belong to the installation they are created next to, not to the Windows
+// profile: the launcher built from the repo keeps its shows in <repo>/shows so
+// the project folder stays self-contained. A bundled installer build sits outside
+// any repo and keeps the legacy app_data_dir, so shows saved by earlier versions
+// are never orphaned. Requiring the app's own package.json keeps a stray directory
+// that happens to share the repo's folder names from capturing the storage root.
+fn project_data_dir(start: &Path) -> Option<PathBuf> {
+    let mut dir = Some(start);
+    while let Some(current) = dir {
+        if is_repo_root(current) {
+            return Some(current.join(SHOWS_DIR));
+        }
+        dir = current.parent();
+    }
+    None
+}
+
+fn resolve_storage_root(app: &tauri::App) -> Result<PathBuf, String> {
+    if let Some(configured) = std::env::var_os(DATA_DIR_ENV) {
+        let candidate = PathBuf::from(configured);
+        if !candidate.is_absolute() {
+            return Err(format!("{DATA_DIR_ENV} harus berupa path absolut"));
+        }
+        return Ok(candidate);
+    }
+
+    let executable_dir = std::env::current_exe()
+        .map_err(|error| format!("EXE_DIR: {error}"))?
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "EXE_DIR: executable tidak memiliki direktori induk".to_string())?;
+
+    if let Some(shows_dir) = project_data_dir(&executable_dir) {
+        return Ok(shows_dir);
+    }
+
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("APP_DATA_DIR: {error}"))?;
+    Ok(data_dir)
+}
+
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            let data_dir = app
-                .path()
-                .app_data_dir()
-                .map_err(|error| format!("APP_DATA_DIR: {error}"))?;
-            storage::ensure_data_dir(&data_dir)?;
-            let runtime = Arc::new(Runtime::new(data_dir));
+            let show_dir = resolve_storage_root(app)?;
+            storage::ensure_data_dir(&show_dir)?;
+            let runtime = Arc::new(Runtime::new(show_dir));
             runtime.spawn_engine_tick();
             app.manage(runtime);
             Ok(())
