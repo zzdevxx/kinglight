@@ -1,8 +1,19 @@
-import { useState } from "react";
+import {
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { DisplayPanel } from "./DisplayPanel";
 import { EncoderDeck } from "./EncoderDeck";
 import { commands } from "../ipc";
-import { pageNumbers, type DisplayView, type EncoderPair } from "../lib/console";
+import {
+  clampPanelPosition,
+  pageNumbers,
+  type DisplayView,
+  type EncoderPair,
+  type PanelPosition,
+} from "../lib/console";
 import {
   faderDefinitions,
   MASTER_ATTRIBUTE,
@@ -68,6 +79,83 @@ export function ConsolePanel({
   const faderEdits = frame.faderEdits ?? [];
   const recorded = frame.recordedSlots ?? [];
   const pages = pageNumbers(frame.pageCount ?? 5);
+  const [panelPos, setPanelPos] = useState<PanelPosition | null>(null);
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    origin: PanelPosition;
+    width: number;
+    height: number;
+  } | null>(null);
+  const deckStyle = panelPos ? { left: panelPos.x, top: panelPos.y } : undefined;
+  const pressPlayback = (slot: number) => {
+    const chase = frame.chases?.find((item) => item.slot === slot);
+    if (chase?.waitingLink || chase?.finished) {
+      void run(`chase-advance-${slot}`, () => commands.chaseAdvance(slot));
+      return;
+    }
+    void run(`playback-${slot}`, () =>
+      commands.setPlayback(slot, (levels[slot - 1] ?? 0) > 0 ? 0 : 65535),
+    );
+  };
+  const onHandlePointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (event.button !== 0) return;
+    const rect = event.currentTarget.closest(".console-deck")?.getBoundingClientRect();
+    if (!rect) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      origin: panelPos ?? { x: rect.left, y: rect.top },
+      width: rect.width,
+      height: rect.height,
+    };
+  };
+  const onHandlePointerMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    setPanelPos(
+      clampPanelPosition(
+        {
+          x: drag.origin.x + event.clientX - drag.startX,
+          y: drag.origin.y + event.clientY - drag.startY,
+        },
+        { width: window.innerWidth, height: window.innerHeight },
+        { width: drag.width, height: drag.height },
+      ),
+    );
+  };
+  const endHandleDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (dragRef.current?.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
+  const onHandleKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    const directions: Record<string, [number, number]> = {
+      ArrowLeft: [-1, 0],
+      ArrowRight: [1, 0],
+      ArrowUp: [0, -1],
+      ArrowDown: [0, 1],
+    };
+    const direction = directions[event.key];
+    if (!direction) return;
+    const rect = event.currentTarget.closest(".console-deck")?.getBoundingClientRect();
+    if (!rect) return;
+    event.preventDefault();
+    const step = event.shiftKey ? 24 : 8;
+    const origin = panelPos ?? { x: rect.left, y: rect.top };
+    setPanelPos(
+      clampPanelPosition(
+        { x: origin.x + direction[0] * step, y: origin.y + direction[1] * step },
+        { width: window.innerWidth, height: window.innerHeight },
+        { width: rect.width, height: rect.height },
+      ),
+    );
+  };
 
   const sendByte = (attribute: string, byte: number) => {
     void run(attribute, () => commands.setFader(attribute, byte * 257));
@@ -76,7 +164,27 @@ export function ConsolePanel({
   const masterByte = toByte(frame.master);
 
   return (
-    <section className={`console-deck${compact ? " is-compact" : ""}`} aria-label="Konsol Kinglight">
+    <section
+      className={`console-deck${compact ? " is-compact" : ""}`}
+      aria-label="Konsol Kinglight"
+      style={deckStyle}
+    >
+      <button
+        type="button"
+        className="kl-drag-handle"
+        aria-label="Geser panel konsol. Seret untuk menggeser, tombol panah memindahkan panel, klik ganda mengembalikan posisi."
+        title="Seret untuk geser panel"
+        onPointerDown={onHandlePointerDown}
+        onPointerMove={onHandlePointerMove}
+        onPointerUp={endHandleDrag}
+        onPointerCancel={endHandleDrag}
+        onKeyDown={onHandleKeyDown}
+        onDoubleClick={() => setPanelPos(null)}
+      >
+        <span aria-hidden="true" />
+        <span aria-hidden="true" />
+        <span aria-hidden="true" />
+      </button>
       <div className="console-faders" aria-hidden={compact}>
         <div className="console-row console-top-row">
           <div className="console-cluster console-mode-cluster" role="group" aria-label="Mode dan bank channel">
@@ -233,7 +341,7 @@ export function ConsolePanel({
                   awaitingSlot
                     ? `Pilih slot target ${slot}`
                     : mode === "playback"
-                      ? `Slot playback ${slot}`
+                      ? `${frame.playbackKinds?.[slot - 1] === "chase" ? "Chase" : "Slot playback"} ${slot}`
                       : `Unit ${slot}`
                 }
                 onClick={() => {
@@ -242,7 +350,7 @@ export function ConsolePanel({
                   } else if (mode === "fixture") {
                     void run(`fixture-${slot}`, () => commands.selectFixture(slot));
                   } else {
-                    onConsoleAction("locate", slot);
+                    pressPlayback(slot);
                   }
                 }}
               >
@@ -329,7 +437,7 @@ export function ConsolePanel({
                       sendByte(definition.attribute, clampedByte > 0 ? 0 : 255);
                     } else if (definition.slot !== null) {
                       if (awaitingSlot) onSlot(definition.slot);
-                      else onConsoleAction("locate", definition.slot);
+                      else pressPlayback(definition.slot);
                     }
                   }}
                 >

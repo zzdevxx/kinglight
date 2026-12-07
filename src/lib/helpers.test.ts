@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyEncoderStep,
+  clampPanelPosition,
   encoderDisplayValue,
   encoderPlateValue,
   encoderTargets,
@@ -30,6 +31,17 @@ import {
   spreadToDisplay,
 } from "./shapes";
 import { SHAPE_KINDS } from "../types";
+
+describe("panel position", () => {
+  it("clamps a dragged console panel inside the viewport", () => {
+    expect(
+      clampPanelPosition({ x: -20, y: 9999 }, { width: 1000, height: 700 }, { width: 300, height: 500 }),
+    ).toEqual({ x: 0, y: 200 });
+    expect(
+      clampPanelPosition({ x: 5000, y: -1 }, { width: 1000, height: 700 }, { width: 300, height: 500 }),
+    ).toEqual({ x: 700, y: 0 });
+  });
+});
 
 describe("shape helpers", () => {
   it("keeps the eleven contract shape names in order", () => {

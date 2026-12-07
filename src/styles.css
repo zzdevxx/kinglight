@@ -175,6 +175,78 @@ select {
   display: none;
 }
 
+.kl-drag-handle {
+  position: absolute;
+  z-index: 30;
+  top: 0;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 72px;
+  height: 12px;
+  padding: 0;
+  transform: translateX(-50%);
+  border: 0;
+  border-radius: 0 0 6px 6px;
+  background: rgb(9 27 86 / 82%);
+  cursor: grab;
+}
+
+.kl-drag-handle span {
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--sky);
+}
+
+.kl-drag-handle:hover:not(:disabled) {
+  background: #12306f;
+}
+
+.kl-drag-handle:active:not(:disabled) {
+  cursor: grabbing;
+  background: #24489e;
+}
+
+.kl-drag-handle:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: -2px;
+}
+
+.kl-time-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin: 6px 0;
+}
+
+.kl-time-field {
+  display: grid;
+  gap: 2px;
+  color: #cde0ff;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.kl-time-field input {
+  width: 100%;
+  min-height: 26px;
+  padding: 3px 6px;
+  border: 1px solid #2b4aa8;
+  border-radius: 3px;
+  background: #0b1e57;
+  color: #f1f5ff;
+  font-size: 11px;
+}
+
+.kl-time-field input:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 1px;
+}
+
 /* Left fader bay (Full Console Mode) */
 .console-faders {
   display: flex;

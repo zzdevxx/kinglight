@@ -4,7 +4,9 @@ use tauri::ipc::Channel;
 use tauri::State;
 
 use crate::engine::{EngineState, FrameBundle};
-use crate::model::{EncoderMode, FrameSnapshot, RecordMode, ShapeParams};
+use crate::model::{
+    ChaseOptions, ChaseTiming, EncoderMode, FrameSnapshot, RecordMode, SceneTiming, ShapeParams,
+};
 use crate::profile::{builtin_profiles, FixtureProfile};
 use crate::storage;
 use crate::Runtime;
@@ -214,6 +216,93 @@ pub async fn set_flash(
     active: bool,
 ) -> Result<FrameSnapshot, String> {
     mutate(&state, move |engine| engine.set_flash(slot, active)).await
+}
+
+#[tauri::command]
+pub async fn set_scene_timing(
+    state: State<'_, Arc<Runtime>>,
+    slot: u8,
+    timing: SceneTiming,
+) -> Result<FrameSnapshot, String> {
+    mutate(&state, move |engine| engine.set_scene_timing(slot, timing)).await
+}
+
+#[tauri::command]
+pub async fn set_chase_timing(
+    state: State<'_, Arc<Runtime>>,
+    slot: u8,
+    timing: ChaseTiming,
+    options: ChaseOptions,
+) -> Result<FrameSnapshot, String> {
+    mutate(&state, move |engine| {
+        engine.set_chase_timing(slot, timing, options)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_chase_step_timing(
+    state: State<'_, Arc<Runtime>>,
+    slot: u8,
+    step: u8,
+    timing: Option<ChaseTiming>,
+) -> Result<FrameSnapshot, String> {
+    mutate(&state, move |engine| {
+        engine.set_chase_step_timing(slot, step, timing)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn record_chase_step(
+    state: State<'_, Arc<Runtime>>,
+    slot: u8,
+) -> Result<FrameSnapshot, String> {
+    mutate(&state, move |engine| engine.record_chase_step(slot)).await
+}
+
+#[tauri::command]
+pub async fn set_chase_step(
+    state: State<'_, Arc<Runtime>>,
+    slot: u8,
+    step: u8,
+    insert: bool,
+) -> Result<FrameSnapshot, String> {
+    mutate(&state, move |engine| engine.set_chase_step(slot, step, insert)).await
+}
+
+#[tauri::command]
+pub async fn include_chase_step(
+    state: State<'_, Arc<Runtime>>,
+    slot: u8,
+    step: u8,
+) -> Result<FrameSnapshot, String> {
+    mutate(&state, move |engine| engine.include_chase_step(slot, step)).await
+}
+
+#[tauri::command]
+pub async fn delete_chase_step(
+    state: State<'_, Arc<Runtime>>,
+    slot: u8,
+    step: u8,
+) -> Result<FrameSnapshot, String> {
+    mutate(&state, move |engine| engine.delete_chase_step(slot, step)).await
+}
+
+#[tauri::command]
+pub async fn clear_chase(
+    state: State<'_, Arc<Runtime>>,
+    slot: u8,
+) -> Result<FrameSnapshot, String> {
+    mutate(&state, move |engine| engine.clear_chase(slot)).await
+}
+
+#[tauri::command]
+pub async fn chase_advance(
+    state: State<'_, Arc<Runtime>>,
+    slot: u8,
+) -> Result<FrameSnapshot, String> {
+    mutate(&state, move |engine| engine.chase_advance(slot)).await
 }
 
 #[tauri::command]

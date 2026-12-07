@@ -100,6 +100,11 @@ export default function App() {
         applyView(HOME_VIEW);
         return;
       }
+      if (view.kind === "record-chase") {
+        void kinglight.run("record-chase-step", () => commands.recordChaseStep(slot));
+        applyView(HOME_VIEW);
+        return;
+      }
       if (view.kind === "operation") {
         const { action, source } = view;
         if ((action === "copy" || action === "move") && source === undefined) {

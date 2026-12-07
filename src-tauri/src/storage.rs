@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{validate_shape_kind, validate_shape_params};
-use crate::model::ShapeParams;
+use crate::model::{
+    validate_chase_options, validate_chase_timing, validate_scene_timing, ChaseOptions,
+    ChaseTiming, SceneTiming, ShapeParams, MAX_CHASE_STEPS,
+};
 use crate::profile::{builtin_profiles, validate_profile, FixtureProfile, MH19_ID};
 
 pub const PROFILE_DIGEST: &str = "kinglight-profiles-v2";
@@ -37,8 +40,26 @@ pub struct StoredCueFixture {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StoredChaseStep {
+    pub fixtures: Vec<StoredCueFixture>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<ChaseTiming>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StoredSlot {
     pub fixtures: Vec<StoredCueFixture>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chase_steps: Vec<StoredChaseStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<SceneTiming>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chase_timing: Option<ChaseTiming>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chase_options: Option<ChaseOptions>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -234,7 +255,14 @@ fn migrate_legacy(document: LegacyShowDocument) -> Result<ShowDocument, String> 
                             })
                             .collect(),
                     };
-                    StoredSlot { fixtures: cue_fixtures }
+                    StoredSlot {
+                        fixtures: cue_fixtures,
+                        kind: "scene".to_string(),
+                        chase_steps: Vec::new(),
+                        timing: None,
+                        chase_timing: None,
+                        chase_options: None,
+                    }
                 })
                 .collect()
         })
@@ -474,6 +502,50 @@ pub fn validate_document(document: &ShowDocument) -> Result<(), String> {
                     || cue.values.iter().any(|value| *value > 255)
                 {
                     return Err("INVALID_SHOW: data cue tidak valid".to_string());
+                }
+            }
+            let kind = if slot.kind.is_empty() {
+                "scene"
+            } else {
+                slot.kind.as_str()
+            };
+            if kind != "scene" && kind != "chase" {
+                return Err("INVALID_PLAYBACK_SLOT: kind slot harus scene atau chase".to_string());
+            }
+            if let Some(timing) = &slot.timing {
+                validate_scene_timing(timing)?;
+            }
+            if let Some(timing) = &slot.chase_timing {
+                validate_chase_timing(timing)?;
+            }
+            if let Some(options) = &slot.chase_options {
+                validate_chase_options(options)?;
+            }
+            if kind == "scene" {
+                if !slot.chase_steps.is_empty() {
+                    return Err("INVALID_PLAYBACK_SLOT: slot scene tidak boleh memiliki chase step".to_string());
+                }
+            } else {
+                if slot.chase_steps.is_empty() || slot.chase_steps.len() > MAX_CHASE_STEPS {
+                    return Err(format!(
+                        "INVALID_CHASE: jumlah step chase harus 1 sampai {MAX_CHASE_STEPS}"
+                    ));
+                }
+                for step in &slot.chase_steps {
+                    if step.fixtures.len() != FIXTURE_COUNT {
+                        return Err("INVALID_CHASE: step chase harus memiliki 16 fixture".to_string());
+                    }
+                    for cue in &step.fixtures {
+                        if cue.values.len() != cue.mask.len()
+                            || cue.values.len() > MAX_CHANNELS_PER_FIXTURE
+                            || cue.values.iter().any(|value| *value > 255)
+                        {
+                            return Err("INVALID_CHASE: data step chase tidak valid".to_string());
+                        }
+                    }
+                    if let Some(timing) = &step.timing {
+                        validate_chase_timing(timing)?;
+                    }
                 }
             }
         }

@@ -1,5 +1,24 @@
 # Changelog Kinglight
 
+## 0.4.0
+
+### Ditambahkan
+
+- Chase sampai 100 step per slot playback. Step direkam dari programmer, dapat ditulis ulang (overwrite), disisipkan (insert), di-include dari programmer, dan dihapus per step. Slot yang berisi step menjadi chase; slot kosong kembali menjadi scene saat chase dihapus.
+- Mesin waktu scene mengikuti manual KK-256A: fase HW (HTP wait), HF (HTP fade), LW (LTP wait), dan LF (LTP fade) dalam milidetik, dengan mode 0 sampai 3. Mode 0 mengikuti fader playback; mode 1 fade HTP dan LTP menurut waktu; mode 2 dan 3 menerapkan waktu hanya pada HTP dan LTP mengikuti fader dengan data awal berbeda.
+- Waktu chase global dan per step (simple/complex step). Link ON menjalankan step otomatis menurut waktu; Link OFF menahan step sampai tombol slot chase atau NEXT STEP ditekan. Opsi loop/stop pada step akhir dan skip waktu pertama (0 sampai 2) mengikuti manual.
+- Panel konsol kini dapat diseret pada gagang di tepi atas panel, dipindahkan dengan tombol panah saat gagang terfokus, dan dikembalikan ke posisi bawaan dengan klik ganda. Posisi hasil seret dibatasi di dalam viewport.
+
+### Diubah
+
+- Menu Time pada display kini mengedit waktu slot terpilih (scene atau chase) dan bukan lagi BPM shape. BPM shape tetap diatur dari kartu parameter pada menu Shape Parameter.
+- Format show tetap schema v2; slot chase, step, dan waktu disimpan sebagai field ekstensi opsional sehingga showfile v0.3.1 tetap dapat dimuat.
+
+### Batas v0.4.0
+
+- Setup/backup USB perangkat keras dan playback parameter shape (static/timed) belum tersedia; keduanya dijadwalkan pada v0.5.0.
+- Art-Net baru teruji ke receiver loopback; node fisik belum teruji. Installer tidak ditandatangani.
+
 ## 0.3.1
 
 ### Diperbaiki

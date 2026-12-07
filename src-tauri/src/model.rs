@@ -55,6 +55,105 @@ impl RecordMode {
     }
 }
 
+pub const MAX_TIMING_MS: u32 = 3_600_000;
+pub const MAX_CHASE_STEPS: usize = 100;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SceneTiming {
+    pub mode: u8,
+    pub hw_ms: u32,
+    pub hf_ms: u32,
+    pub lw_ms: u32,
+    pub lf_ms: u32,
+}
+
+impl Default for SceneTiming {
+    fn default() -> Self {
+        Self {
+            mode: 0,
+            hw_ms: 0,
+            hf_ms: 0,
+            lw_ms: 0,
+            lf_ms: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChaseTiming {
+    pub hw_ms: u32,
+    pub hf_ms: u32,
+    pub lw_ms: u32,
+    pub lf_ms: u32,
+    pub link: bool,
+}
+
+impl Default for ChaseTiming {
+    fn default() -> Self {
+        Self {
+            hw_ms: 0,
+            hf_ms: 0,
+            lw_ms: 0,
+            lf_ms: 500,
+            link: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChaseOptions {
+    pub loop_playback: bool,
+    pub skip_first: u8,
+}
+
+impl Default for ChaseOptions {
+    fn default() -> Self {
+        Self {
+            loop_playback: true,
+            skip_first: 0,
+        }
+    }
+}
+
+pub fn validate_scene_timing(timing: &SceneTiming) -> Result<SceneTiming, String> {
+    if timing.mode > 3 {
+        return Err("INVALID_TIMING: mode scene harus 0 sampai 3".to_string());
+    }
+    if timing.hw_ms > MAX_TIMING_MS
+        || timing.hf_ms > MAX_TIMING_MS
+        || timing.lw_ms > MAX_TIMING_MS
+        || timing.lf_ms > MAX_TIMING_MS
+    {
+        return Err(format!(
+            "INVALID_TIMING: waktu fase melebihi {MAX_TIMING_MS} ms"
+        ));
+    }
+    Ok(timing.clone())
+}
+
+pub fn validate_chase_timing(timing: &ChaseTiming) -> Result<ChaseTiming, String> {
+    if timing.hw_ms > MAX_TIMING_MS
+        || timing.hf_ms > MAX_TIMING_MS
+        || timing.lw_ms > MAX_TIMING_MS
+        || timing.lf_ms > MAX_TIMING_MS
+    {
+        return Err(format!(
+            "INVALID_TIMING: waktu chase melebihi {MAX_TIMING_MS} ms"
+        ));
+    }
+    Ok(timing.clone())
+}
+
+pub fn validate_chase_options(options: &ChaseOptions) -> Result<ChaseOptions, String> {
+    if options.skip_first > 2 {
+        return Err("INVALID_TIMING: skipFirst harus 0, 1, atau 2".to_string());
+    }
+    Ok(options.clone())
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ShapeParams {
@@ -148,6 +247,20 @@ pub struct ShapeSnapshot {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChaseSnapshot {
+    pub slot: u8,
+    pub steps: u8,
+    pub current_step: u8,
+    pub playing: bool,
+    pub waiting_link: bool,
+    pub finished: bool,
+    pub timing: ChaseTiming,
+    pub options: ChaseOptions,
+    pub step_timing: Option<ChaseTiming>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FrameSnapshot {
     pub frame_id: u64,
     pub fixtures: Vec<FixtureSnapshot>,
@@ -172,6 +285,8 @@ pub struct FrameSnapshot {
     pub fader_labels: Vec<String>,
     pub fader_values: Vec<u8>,
     pub fader_edits: Vec<bool>,
+    pub timings: Vec<SceneTiming>,
+    pub chases: Vec<ChaseSnapshot>,
 }
 
 #[derive(Clone, Debug)]

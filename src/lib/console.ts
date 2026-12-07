@@ -19,6 +19,7 @@ import type {
 export type DisplayView =
   | { kind: "home" }
   | { kind: "record" }
+  | { kind: "record-chase" }
   | { kind: "operation-pick" }
   | { kind: "operation"; action: ConsoleSlotAction; source?: number }
   | { kind: "shape-menu" }
@@ -57,6 +58,24 @@ export function firstFreeStart(patches: PatchedFixture[], footprint: number): nu
   return null;
 }
 
+export interface PanelPosition {
+  x: number;
+  y: number;
+}
+
+export function clampPanelPosition(
+  value: PanelPosition,
+  viewport: { width: number; height: number },
+  panel: { width: number; height: number },
+): PanelPosition {
+  const maxX = Math.max(0, viewport.width - panel.width);
+  const maxY = Math.max(0, viewport.height - panel.height);
+  return {
+    x: Math.round(clamp(value.x, 0, maxX)),
+    y: Math.round(clamp(value.y, 0, maxY)),
+  };
+}
+
 export function nextEncoderPair(pair: EncoderPair): EncoderPair {
   if (pair === "pan-tilt") return "size-speed";
   if (pair === "size-speed") return "rep-spr";
@@ -75,6 +94,7 @@ export function viewBack(view: DisplayView): DisplayView {
     case "shape-list":
     case "patch":
     case "record":
+    case "record-chase":
     case "operation-pick":
     case "operation":
     case "time":

@@ -2,12 +2,15 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
 use crate::model::{
-    ChannelRow, EncoderMode, FixtureSnapshot, FrameSnapshot, Interleave, OutputStatusCore,
-    PatchedFixture, RecordMode, ShapeDirection, ShapeParams, ShapeSnapshot,
+    validate_chase_options, validate_chase_timing, validate_scene_timing, ChannelRow,
+    ChaseOptions, ChaseSnapshot, ChaseTiming, EncoderMode, FixtureSnapshot, FrameSnapshot,
+    Interleave, OutputStatusCore, PatchedFixture, RecordMode, SceneTiming, ShapeDirection,
+    ShapeParams, ShapeSnapshot, MAX_CHASE_STEPS,
 };
 use crate::profile::{find_profile, ChannelKind, FixtureProfile, MH19_ID};
 use crate::storage::{
-    ShowDocument, StoredCueFixture, StoredFixture, StoredProgrammer, StoredShape, StoredSlot,
+    ShowDocument, StoredChaseStep, StoredCueFixture, StoredFixture, StoredProgrammer, StoredShape,
+    StoredSlot,
     MAX_CHANNELS_PER_FIXTURE, PROFILE_DIGEST, SCHEMA_VERSION,
 };
 use crate::{DMX_LEN, FIXTURE_COUNT};
@@ -31,6 +34,7 @@ pub const SLOT_COUNT: usize = 16;
 pub const MAX_SHAPES: usize = 10;
 pub const FADER_COUNT: usize = 16;
 pub const MAX_DMX_CHANNELS: u16 = 256;
+pub const MAX_TIMING_MS: u32 = crate::model::MAX_TIMING_MS;
 
 #[derive(Clone, Debug)]
 pub struct FixtureState {
@@ -120,11 +124,46 @@ impl FixtureState {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SlotKind {
+    #[default]
+    Scene,
+    Chase,
+}
+
+impl SlotKind {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Scene => "scene",
+            Self::Chase => "chase",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "scene" => Some(Self::Scene),
+            "chase" => Some(Self::Chase),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ChaseStepState {
+    pub cue: SlotState,
+    pub timing: Option<ChaseTiming>,
+}
+
 #[derive(Clone, Debug)]
 pub struct SlotState {
     pub fixtures: Vec<[u16; MAX_CHANNELS_PER_FIXTURE]>,
     pub mask: Vec<[bool; MAX_CHANNELS_PER_FIXTURE]>,
     pub lengths: Vec<u16>,
+    pub kind: SlotKind,
+    pub chase_steps: Vec<ChaseStepState>,
+    pub timing: SceneTiming,
+    pub chase_timing: ChaseTiming,
+    pub chase_options: ChaseOptions,
 }
 
 impl SlotState {
@@ -133,6 +172,11 @@ impl SlotState {
             fixtures: vec![[0u16; MAX_CHANNELS_PER_FIXTURE]; FIXTURE_COUNT],
             mask: vec![[false; MAX_CHANNELS_PER_FIXTURE]; FIXTURE_COUNT],
             lengths: vec![0u16; FIXTURE_COUNT],
+            kind: SlotKind::Scene,
+            chase_steps: Vec::new(),
+            timing: SceneTiming::default(),
+            chase_timing: ChaseTiming::default(),
+            chase_options: ChaseOptions::default(),
         }
     }
 
@@ -188,6 +232,63 @@ impl ShapeState {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FadePhase {
+    #[default]
+    Idle,
+    WaitIn,
+    FadeIn,
+    Active,
+    WaitOut,
+    FadeOut,
+}
+
+#[derive(Clone, Debug)]
+pub struct SceneFadeState {
+    pub htp_env: f64,
+    pub ltp_env: f64,
+    pub htp_phase: FadePhase,
+    pub ltp_phase: FadePhase,
+    pub htp_elapsed_ms: u128,
+    pub ltp_elapsed_ms: u128,
+}
+
+impl Default for SceneFadeState {
+    fn default() -> Self {
+        Self {
+            htp_env: 0.0,
+            ltp_env: 0.0,
+            htp_phase: FadePhase::Idle,
+            ltp_phase: FadePhase::Idle,
+            htp_elapsed_ms: 0,
+            ltp_elapsed_ms: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ChaseRuntime {
+    pub step: usize,
+    pub elapsed_ms: u128,
+    pub active: bool,
+    pub waiting_link: bool,
+    pub finished: bool,
+    pub from_step: Option<usize>,
+}
+
+impl ChaseRuntime {
+    fn new() -> Self {
+        Self {
+            step: 0,
+            elapsed_ms: 0,
+            active: true,
+            waiting_link: false,
+            finished: false,
+            from_step: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct EngineState {
     pub fixtures: Vec<FixtureState>,
@@ -208,6 +309,8 @@ pub struct EngineState {
     pub selected_shape: u8,
     pub playing: bool,
     pub frame_id: u64,
+    pub scene_fades: Vec<Vec<SceneFadeState>>,
+    pub chase_runtime: Vec<Vec<Option<ChaseRuntime>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -238,6 +341,121 @@ pub fn encoder_step(mode: EncoderMode) -> i64 {
         EncoderMode::Fine => 128,
         EncoderMode::Ultra => 16,
     }
+}
+
+pub fn scale_level_env(value: u16, level: u16, env: f64) -> u16 {
+    let env = env.clamp(0.0, 1.0);
+    ((value as f64 * level as f64 * env) / u16::MAX as f64).round() as u16
+}
+
+pub fn lerp_u16(from: u16, to: u16, progress: f64) -> u16 {
+    let progress = progress.clamp(0.0, 1.0);
+    (from as f64 + (to as f64 - from as f64) * progress).round() as u16
+}
+
+fn advance_envelope(
+    env: &mut f64,
+    phase: &mut FadePhase,
+    elapsed_ms: &mut u128,
+    active: bool,
+    wait_ms: u32,
+    fade_ms: u32,
+    delta_ms: u128,
+) {
+    let wait = u128::from(wait_ms);
+    let fade = u128::from(fade_ms);
+    if active {
+        match *phase {
+            FadePhase::Idle | FadePhase::WaitOut | FadePhase::FadeOut => {
+                *phase = FadePhase::WaitIn;
+                *elapsed_ms = 0;
+            }
+            FadePhase::Active => {
+                *env = 1.0;
+                return;
+            }
+            FadePhase::WaitIn | FadePhase::FadeIn => {}
+        }
+        if *phase == FadePhase::WaitIn {
+            if wait > 0 {
+                *elapsed_ms = elapsed_ms.saturating_add(delta_ms);
+                if *elapsed_ms < wait {
+                    return;
+                }
+                *phase = FadePhase::FadeIn;
+                *elapsed_ms = 0;
+            } else {
+                *phase = FadePhase::FadeIn;
+                *elapsed_ms = 0;
+            }
+        }
+        if *phase == FadePhase::FadeIn {
+            if fade == 0 {
+                *env = 1.0;
+                *phase = FadePhase::Active;
+                return;
+            }
+            *env = (*env + delta_ms as f64 / fade as f64).min(1.0);
+            if *env >= 1.0 {
+                *env = 1.0;
+                *phase = FadePhase::Active;
+            }
+        }
+    } else {
+        match *phase {
+            FadePhase::Active | FadePhase::FadeIn | FadePhase::WaitIn => {
+                *phase = FadePhase::WaitOut;
+                *elapsed_ms = 0;
+            }
+            FadePhase::Idle => {
+                *env = 0.0;
+                return;
+            }
+            FadePhase::WaitOut | FadePhase::FadeOut => {}
+        }
+        if *phase == FadePhase::WaitOut {
+            if wait > 0 {
+                *elapsed_ms = elapsed_ms.saturating_add(delta_ms);
+                if *elapsed_ms < wait {
+                    return;
+                }
+                *phase = FadePhase::FadeOut;
+                *elapsed_ms = 0;
+            } else {
+                *phase = FadePhase::FadeOut;
+                *elapsed_ms = 0;
+            }
+        }
+        if *phase == FadePhase::FadeOut {
+            if fade == 0 {
+                *env = 0.0;
+                *phase = FadePhase::Idle;
+                return;
+            }
+            *env = (*env - delta_ms as f64 / fade as f64).max(0.0);
+            if *env <= 0.0 {
+                *env = 0.0;
+                *phase = FadePhase::Idle;
+            }
+        }
+    }
+}
+
+pub fn chase_progress(elapsed_ms: u128, wait_ms: u32, fade_ms: u32) -> f64 {
+    let wait = u128::from(wait_ms);
+    if elapsed_ms < wait {
+        return 0.0;
+    }
+    if fade_ms == 0 {
+        return 1.0;
+    }
+    ((elapsed_ms - wait) as f64 / fade_ms as f64).clamp(0.0, 1.0)
+}
+
+pub fn chase_step_total(timing: &ChaseTiming) -> u128 {
+    let htp = u128::from(timing.hw_ms) + u128::from(timing.hf_ms);
+    let ltp = u128::from(timing.lw_ms) + u128::from(timing.lf_ms);
+    htp.max(ltp)
 }
 
 pub fn validate_shape_kind(kind: &str) -> Result<(), String> {
@@ -481,6 +699,8 @@ impl EngineState {
             selected_shape: 1,
             playing: false,
             frame_id: 0,
+            scene_fades: vec![vec![SceneFadeState::default(); SLOT_COUNT]; PAGE_CAPACITY],
+            chase_runtime: vec![vec![None; SLOT_COUNT]; PAGE_CAPACITY],
         }
     }
 
@@ -563,6 +783,267 @@ impl EngineState {
         }
     }
 
+    fn effective_chase_timing(&self, page: usize, slot: usize, step: usize) -> ChaseTiming {
+        let store = &self.pages[page][slot];
+        store
+            .chase_steps
+            .get(step)
+            .and_then(|step| step.timing.clone())
+            .unwrap_or_else(|| store.chase_timing.clone())
+    }
+
+    fn start_chase_runtime(&self, page: usize, slot: usize) -> ChaseRuntime {
+        let store = &self.pages[page][slot];
+        let timing = self.effective_chase_timing(page, slot, 0);
+        let mut runtime = ChaseRuntime::new();
+        runtime.elapsed_ms = match store.chase_options.skip_first {
+            1 => u128::from(timing.hw_ms).max(u128::from(timing.lw_ms)),
+            2 => chase_step_total(&timing),
+            _ => 0,
+        };
+        runtime
+    }
+
+    fn sync_scene_fade(&mut self, page: usize, slot: usize) {
+        if self.pages[page][slot].kind != SlotKind::Scene {
+            return;
+        }
+        let timing = self.pages[page][slot].timing.clone();
+        let fade = &mut self.scene_fades[page][slot];
+        let active = self.playing && self.recorded[page][slot] && self.levels[page][slot] > 0;
+        if timing.mode == 0 {
+            fade.htp_env = if active { 1.0 } else { 0.0 };
+            fade.ltp_env = if active { 1.0 } else { 0.0 };
+            fade.htp_phase = if active { FadePhase::Active } else { FadePhase::Idle };
+            fade.ltp_phase = if active { FadePhase::Active } else { FadePhase::Idle };
+            fade.htp_elapsed_ms = 0;
+            fade.ltp_elapsed_ms = 0;
+        }
+    }
+
+    pub fn advance_timers(&mut self, delta_ms: u128) {
+        self.advance_scene_fades(delta_ms);
+        self.advance_chases(delta_ms);
+    }
+
+    fn advance_scene_fades(&mut self, delta_ms: u128) {
+        for page in 0..PAGE_CAPACITY {
+            for slot in 0..SLOT_COUNT {
+                if self.pages[page][slot].kind != SlotKind::Scene || !self.recorded[page][slot] {
+                    self.scene_fades[page][slot] = SceneFadeState::default();
+                    continue;
+                }
+                let timing = self.pages[page][slot].timing.clone();
+                let level = self.levels[page][slot];
+                let active = self.playing && level > 0;
+                if timing.mode == 0 {
+                    let fade = &mut self.scene_fades[page][slot];
+                    fade.htp_env = if active { 1.0 } else { 0.0 };
+                    fade.ltp_env = if active { 1.0 } else { 0.0 };
+                    fade.htp_phase = if active { FadePhase::Active } else { FadePhase::Idle };
+                    fade.ltp_phase = if active { FadePhase::Active } else { FadePhase::Idle };
+                    fade.htp_elapsed_ms = 0;
+                    fade.ltp_elapsed_ms = 0;
+                    continue;
+                }
+                let fade = &mut self.scene_fades[page][slot];
+                advance_envelope(
+                    &mut fade.htp_env,
+                    &mut fade.htp_phase,
+                    &mut fade.htp_elapsed_ms,
+                    active,
+                    timing.hw_ms,
+                    timing.hf_ms,
+                    delta_ms,
+                );
+                if timing.mode == 1 {
+                    advance_envelope(
+                        &mut fade.ltp_env,
+                        &mut fade.ltp_phase,
+                        &mut fade.ltp_elapsed_ms,
+                        active,
+                        timing.lw_ms,
+                        timing.lf_ms,
+                        delta_ms,
+                    );
+                } else {
+                    fade.ltp_env = if active { f64::from(level) / f64::from(u16::MAX) } else { 0.0 };
+                    fade.ltp_phase = if active { FadePhase::Active } else { FadePhase::Idle };
+                    fade.ltp_elapsed_ms = 0;
+                }
+            }
+        }
+    }
+
+    fn advance_chases(&mut self, delta_ms: u128) {
+        for page in 0..PAGE_CAPACITY {
+            for slot in 0..SLOT_COUNT {
+                let (steps_len, options) = {
+                    let store = &self.pages[page][slot];
+                    (store.chase_steps.len(), store.chase_options.clone())
+                };
+                if self.pages[page][slot].kind != SlotKind::Chase
+                    || !self.recorded[page][slot]
+                    || steps_len == 0
+                {
+                    self.chase_runtime[page][slot] = None;
+                    continue;
+                }
+                if !self.playing || self.levels[page][slot] == 0 {
+                    self.chase_runtime[page][slot] = None;
+                    continue;
+                }
+                if self.chase_runtime[page][slot].is_none() {
+                    self.chase_runtime[page][slot] = Some(self.start_chase_runtime(page, slot));
+                }
+                if let Some(runtime) = &mut self.chase_runtime[page][slot] {
+                    runtime.elapsed_ms = runtime.elapsed_ms.saturating_add(delta_ms);
+                }
+                for _ in 0..=steps_len {
+                    let (step, elapsed_ms, waiting_link, finished) = {
+                        let runtime = self.chase_runtime[page][slot].as_ref().expect("chase runtime");
+                        (
+                            runtime.step,
+                            runtime.elapsed_ms,
+                            runtime.waiting_link,
+                            runtime.finished,
+                        )
+                    };
+                    if waiting_link || finished {
+                        break;
+                    }
+                    let timing = self.effective_chase_timing(page, slot, step);
+                    let total = chase_step_total(&timing);
+                    if elapsed_ms < total {
+                        break;
+                    }
+                    let remaining = elapsed_ms - total;
+                    let runtime = self.chase_runtime[page][slot].as_mut().expect("chase runtime");
+                    if !timing.link {
+                        runtime.waiting_link = true;
+                        runtime.elapsed_ms = total;
+                        break;
+                    }
+                    let finished_now = if runtime.step + 1 < steps_len {
+                        runtime.step += 1;
+                        runtime.from_step = None;
+                        false
+                    } else if options.loop_playback {
+                        runtime.from_step = Some(runtime.step);
+                        runtime.step = 0;
+                        false
+                    } else {
+                        runtime.finished = true;
+                        true
+                    };
+                    runtime.elapsed_ms = if finished_now { total } else { remaining };
+                    if finished_now || total == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn chase_advance(&mut self, slot: u8) -> Result<(), String> {
+        let index = validate_slot(slot)?;
+        let page = self.page_index();
+        let store = &self.pages[page][index];
+        if store.kind != SlotKind::Chase || !self.recorded[page][index] || store.chase_steps.is_empty() {
+            return Err(format!("INVALID_CHASE: slot {slot} bukan chase yang direkam"));
+        }
+        let steps_len = store.chase_steps.len();
+        let options = store.chase_options.clone();
+        if self.chase_runtime[page][index].is_none() {
+            self.chase_runtime[page][index] = Some(self.start_chase_runtime(page, index));
+            return Ok(());
+        }
+        let finished = self.chase_runtime[page][index]
+            .as_ref()
+            .map(|runtime| runtime.finished)
+            .unwrap_or(false);
+        if finished {
+            self.chase_runtime[page][index] = Some(self.start_chase_runtime(page, index));
+            return Ok(());
+        }
+        let runtime = self.chase_runtime[page][index].as_mut().expect("chase runtime");
+        if runtime.waiting_link {
+            runtime.waiting_link = false;
+            runtime.elapsed_ms = 0;
+            if runtime.step + 1 < steps_len {
+                runtime.step += 1;
+                runtime.from_step = None;
+            } else if options.loop_playback {
+                runtime.from_step = Some(runtime.step);
+                runtime.step = 0;
+            } else {
+                runtime.finished = true;
+            }
+        }
+        Ok(())
+    }
+
+    fn chase_layer(
+        &self,
+        page: usize,
+        slot: usize,
+        fixture: usize,
+        channel: usize,
+        kind: ChannelKind,
+    ) -> Option<u16> {
+        let store = &self.pages[page][slot];
+        if store.kind != SlotKind::Chase || store.chase_steps.is_empty() {
+            return None;
+        }
+        let (step, elapsed_ms, from_step) = self.chase_runtime[page][slot]
+            .as_ref()
+            .map(|runtime| (runtime.step, runtime.elapsed_ms, runtime.from_step))
+            .unwrap_or((0, 0, None));
+        let step = step.min(store.chase_steps.len() - 1);
+        let timing = self.effective_chase_timing(page, slot, step);
+        let current = &store.chase_steps[step].cue;
+        let base = self.fixtures[fixture]
+            .values
+            .get(channel)
+            .copied()
+            .unwrap_or(0);
+        let current_masked = current.masked(fixture, channel);
+        let target = if current_masked {
+            current.value(fixture, channel)
+        } else {
+            base
+        };
+        let previous_index = if step > 0 { Some(step - 1) } else { from_step };
+        if !current_masked && previous_index.is_none() {
+            return None;
+        }
+        let from_value = match previous_index {
+            Some(previous) => {
+                let previous_cue = &store.chase_steps[previous].cue;
+                if previous_cue.masked(fixture, channel) {
+                    previous_cue.value(fixture, channel)
+                } else if kind.is_intensity() {
+                    0
+                } else {
+                    base
+                }
+            }
+            None => {
+                if kind.is_intensity() {
+                    0
+                } else {
+                    base
+                }
+            }
+        };
+        let progress = if kind.is_intensity() {
+            chase_progress(elapsed_ms, timing.hw_ms, timing.hf_ms)
+        } else {
+            chase_progress(elapsed_ms, timing.lw_ms, timing.lf_ms)
+        };
+        Some(lerp_u16(from_value, target, progress))
+    }
+
     fn playback_layer(&self, fixture: usize, channel: usize, kind: ChannelKind) -> Option<u16> {
         if !self.playing {
             return None;
@@ -576,16 +1057,48 @@ impl EngineState {
                     continue;
                 }
                 let store = &self.pages[page][slot];
+                if store.kind == SlotKind::Chase {
+                    if let Some(value) = self.chase_layer(page, slot, fixture, channel, kind) {
+                        if kind.is_intensity() {
+                            intensity.push(scale_intensity(value, level));
+                        } else {
+                            let priority = (self.revisions[page], u64::from(level));
+                            if latest.is_none_or(|(current, _)| priority >= current) {
+                                latest = Some((priority, value));
+                            }
+                        }
+                    }
+                    continue;
+                }
                 if !store.masked(fixture, channel) {
                     continue;
                 }
                 let value = store.value(fixture, channel);
                 if kind.is_intensity() {
-                    intensity.push(scale_intensity(value, level));
+                    let env = if store.timing.mode == 0 {
+                        1.0
+                    } else {
+                        self.scene_fades[page][slot].htp_env
+                    };
+                    intensity.push(scale_level_env(value, level, env));
                 } else {
+                    let base = self.fixtures[fixture]
+                        .values
+                        .get(channel)
+                        .copied()
+                        .unwrap_or(0);
+                    let (start, env) = match store.timing.mode {
+                        0 => (value, 1.0),
+                        3 => (0, self.scene_fades[page][slot].ltp_env),
+                        _ => (base, self.scene_fades[page][slot].ltp_env),
+                    };
+                    if env <= 0.0 {
+                        continue;
+                    }
+                    let resolved = lerp_u16(start, value, env);
                     let priority = (self.revisions[page], u64::from(level));
                     if latest.is_none_or(|(current, _)| priority >= current) {
-                        latest = Some((priority, value));
+                        latest = Some((priority, resolved));
                     }
                 }
             }
@@ -920,7 +1433,14 @@ impl EngineState {
             recorded_slots: self.recorded[page].clone(),
             playback_kinds: self.recorded[page]
                 .iter()
-                .map(|recorded| if *recorded { "scene" } else { "empty" })
+                .zip(self.pages[page].iter())
+                .map(|(recorded, slot)| {
+                    if *recorded {
+                        slot.kind.id()
+                    } else {
+                        "empty"
+                    }
+                })
                 .map(str::to_string)
                 .collect(),
             programmer_active: self
@@ -948,6 +1468,35 @@ impl EngineState {
             fader_labels,
             fader_values,
             fader_edits,
+            timings: self.pages[page]
+                .iter()
+                .map(|slot| slot.timing.clone())
+                .collect(),
+            chases: self.pages[page]
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, store)| {
+                    if store.kind != SlotKind::Chase || !self.recorded[page][slot] {
+                        return None;
+                    }
+                    let runtime = self.chase_runtime[page][slot].as_ref();
+                    Some(ChaseSnapshot {
+                        slot: slot as u8 + 1,
+                        steps: store.chase_steps.len() as u8,
+                        current_step: runtime.map(|value| value.step as u8 + 1).unwrap_or(0),
+                        playing: runtime.map(|value| value.active).unwrap_or(false)
+                            && self.playing
+                            && self.levels[page][slot] > 0,
+                        waiting_link: runtime.map(|value| value.waiting_link).unwrap_or(false),
+                        finished: runtime.map(|value| value.finished).unwrap_or(false),
+                        timing: store.chase_timing.clone(),
+                        options: store.chase_options.clone(),
+                        step_timing: runtime
+                            .and_then(|value| store.chase_steps.get(value.step))
+                            .and_then(|step| step.timing.clone()),
+                    })
+                })
+                .collect(),
         }
     }
 
@@ -1087,6 +1636,15 @@ impl EngineState {
         for page in 0..PAGE_CAPACITY {
             for slot_state in &mut self.pages[page] {
                 slot_state.lengths[index] = values.len() as u16;
+                for channel in values.len()..MAX_CHANNELS_PER_FIXTURE {
+                    slot_state.mask[index][channel] = false;
+                }
+                for step in &mut slot_state.chase_steps {
+                    step.cue.lengths[index] = values.len() as u16;
+                    for channel in values.len()..MAX_CHANNELS_PER_FIXTURE {
+                        step.cue.mask[index][channel] = false;
+                    }
+                }
             }
         }
         Ok(())
@@ -1339,6 +1897,24 @@ impl EngineState {
                     *level = 0;
                 }
             }
+            for row in &mut self.chase_runtime {
+                for runtime in row {
+                    *runtime = None;
+                }
+            }
+        }
+    }
+
+    fn sync_playback_runtime(&mut self, page: usize, slot: usize) {
+        self.sync_scene_fade(page, slot);
+        if self.pages[page][slot].kind == SlotKind::Chase {
+            if self.levels[page][slot] > 0 && self.recorded[page][slot] {
+                if self.chase_runtime[page][slot].is_none() {
+                    self.chase_runtime[page][slot] = Some(self.start_chase_runtime(page, slot));
+                }
+            } else if self.levels[page][slot] == 0 {
+                self.chase_runtime[page][slot] = None;
+            }
         }
     }
 
@@ -1351,6 +1927,7 @@ impl EngineState {
             let revision = self.revisions.iter().copied().max().unwrap_or(0) + 1;
             self.revisions[page] = revision;
         }
+        self.sync_playback_runtime(page, index);
         Ok(())
     }
 
@@ -1366,6 +1943,180 @@ impl EngineState {
             let revision = self.revisions.iter().copied().max().unwrap_or(0) + 1;
             self.revisions[page] = revision;
         }
+        self.sync_playback_runtime(page, index);
+        Ok(())
+    }
+
+    pub fn set_scene_timing(&mut self, slot: u8, timing: SceneTiming) -> Result<(), String> {
+        let index = validate_slot(slot)?;
+        let page = self.page_index();
+        let timing = validate_scene_timing(&timing)?;
+        self.pages[page][index].timing = timing;
+        self.sync_scene_fade(page, index);
+        Ok(())
+    }
+
+    pub fn set_chase_timing(
+        &mut self,
+        slot: u8,
+        timing: ChaseTiming,
+        options: ChaseOptions,
+    ) -> Result<(), String> {
+        let index = validate_slot(slot)?;
+        let page = self.page_index();
+        let timing = validate_chase_timing(&timing)?;
+        let options = validate_chase_options(&options)?;
+        let store = &mut self.pages[page][index];
+        if store.kind != SlotKind::Chase {
+            return Err(format!("INVALID_CHASE: slot {slot} bukan chase"));
+        }
+        store.chase_timing = timing;
+        store.chase_options = options;
+        self.chase_runtime[page][index] = None;
+        Ok(())
+    }
+
+    fn chase_step_index(
+        &self,
+        page: usize,
+        slot: usize,
+        step: u8,
+    ) -> Result<usize, String> {
+        let store = &self.pages[page][slot];
+        if store.kind != SlotKind::Chase || !self.recorded[page][slot] {
+            return Err(format!("INVALID_CHASE: slot {} bukan chase yang direkam", slot + 1));
+        }
+        if step == 0 || step as usize > store.chase_steps.len() {
+            return Err(format!(
+                "INVALID_CHASE_STEP: step {step} di luar rentang 1..{}",
+                store.chase_steps.len()
+            ));
+        }
+        Ok(step as usize - 1)
+    }
+
+    pub fn set_chase_step_timing(
+        &mut self,
+        slot: u8,
+        step: u8,
+        timing: Option<ChaseTiming>,
+    ) -> Result<(), String> {
+        let slot_index = validate_slot(slot)?;
+        let page = self.page_index();
+        let step_index = self.chase_step_index(page, slot_index, step)?;
+        let timing = timing
+            .as_ref()
+            .map(validate_chase_timing)
+            .transpose()?;
+        self.pages[page][slot_index].chase_steps[step_index].timing = timing;
+        self.chase_runtime[page][slot_index] = None;
+        Ok(())
+    }
+
+    pub fn record_chase_step(&mut self, slot: u8) -> Result<(), String> {
+        let index = validate_slot(slot)?;
+        let page = self.page_index();
+        if self.recorded[page][index] && self.pages[page][index].kind == SlotKind::Scene {
+            return Err(format!(
+                "INVALID_PLAYBACK_SLOT: slot {slot} sudah berisi scene, hapus dulu sebelum merekam chase"
+            ));
+        }
+        if self.pages[page][index].kind == SlotKind::Chase
+            && self.pages[page][index].chase_steps.len() >= MAX_CHASE_STEPS
+        {
+            return Err(format!("INVALID_CHASE: maksimal {MAX_CHASE_STEPS} step per chase"));
+        }
+        let cue = self.capture_slot();
+        let store = &mut self.pages[page][index];
+        if store.kind != SlotKind::Chase {
+            store.kind = SlotKind::Chase;
+            store.chase_steps.clear();
+            store.chase_timing = ChaseTiming::default();
+            store.chase_options = ChaseOptions::default();
+        }
+        store.chase_steps.push(ChaseStepState {
+            cue,
+            timing: None,
+        });
+        self.recorded[page][index] = true;
+        self.chase_runtime[page][index] = None;
+        Ok(())
+    }
+
+    pub fn set_chase_step(&mut self, slot: u8, step: u8, insert: bool) -> Result<(), String> {
+        let index = validate_slot(slot)?;
+        let page = self.page_index();
+        if self.pages[page][index].kind != SlotKind::Chase || !self.recorded[page][index] {
+            return Err(format!("INVALID_CHASE: slot {slot} bukan chase yang direkam"));
+        }
+        if step == 0 {
+            return Err("INVALID_CHASE_STEP: step harus mulai dari 1".to_string());
+        }
+        let step_index = step as usize - 1;
+        let len = self.pages[page][index].chase_steps.len();
+        if insert {
+            if step_index > len {
+                return Err(format!("INVALID_CHASE_STEP: step {step} di luar rentang sisip 1..{}", len + 1));
+            }
+            if len >= MAX_CHASE_STEPS {
+                return Err(format!("INVALID_CHASE: maksimal {MAX_CHASE_STEPS} step per chase"));
+            }
+            let cue = self.capture_slot();
+            self.pages[page][index].chase_steps.insert(
+                step_index,
+                ChaseStepState {
+                    cue,
+                    timing: None,
+                },
+            );
+        } else {
+            if step_index >= len {
+                return Err(format!("INVALID_CHASE_STEP: step {step} di luar rentang 1..{len}"));
+            }
+            let cue = self.capture_slot();
+            self.pages[page][index].chase_steps[step_index].cue = cue;
+        }
+        self.chase_runtime[page][index] = None;
+        Ok(())
+    }
+
+    pub fn include_chase_step(&mut self, slot: u8, step: u8) -> Result<(), String> {
+        let index = validate_slot(slot)?;
+        let page = self.page_index();
+        let step_index = self.chase_step_index(page, index, step)?;
+        let cue = self.pages[page][index].chase_steps[step_index].cue.clone();
+        for (fixture_index, fixture) in self.fixtures.iter_mut().enumerate() {
+            for channel in 0..fixture.programmer.len() {
+                if cue.masked(fixture_index, channel) {
+                    fixture.programmer[channel] = Some(cue.value(fixture_index, channel));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn delete_chase_step(&mut self, slot: u8, step: u8) -> Result<(), String> {
+        let index = validate_slot(slot)?;
+        let page = self.page_index();
+        let step_index = self.chase_step_index(page, index, step)?;
+        self.pages[page][index].chase_steps.remove(step_index);
+        if self.pages[page][index].chase_steps.is_empty() {
+            self.pages[page][index] = SlotState::blank();
+            self.recorded[page][index] = false;
+            self.levels[page][index] = 0;
+        }
+        self.chase_runtime[page][index] = None;
+        Ok(())
+    }
+
+    pub fn clear_chase(&mut self, slot: u8) -> Result<(), String> {
+        let index = validate_slot(slot)?;
+        let page = self.page_index();
+        self.pages[page][index] = SlotState::blank();
+        self.recorded[page][index] = false;
+        self.levels[page][index] = 0;
+        self.scene_fades[page][index] = SceneFadeState::default();
+        self.chase_runtime[page][index] = None;
         Ok(())
     }
 
@@ -1438,6 +2189,17 @@ impl EngineState {
             validate_slot(source)?;
         }
         let action = action.trim().to_ascii_lowercase();
+        if matches!(action.as_str(), "record" | "merge" | "replace" | "merge_scene") {
+            if let Some(slot) = slot {
+                let target = validate_slot(slot)?;
+                let page = self.page_index();
+                if self.pages[page][target].kind == SlotKind::Chase {
+                    return Err(format!(
+                        "INVALID_PLAYBACK_SLOT: slot {slot} berisi chase, gunakan record chase step"
+                    ));
+                }
+            }
+        }
         match action.as_str() {
             "clear" => {
                 for fixture in &mut self.fixtures {
@@ -1469,7 +2231,22 @@ impl EngineState {
                 if !self.recorded[page][target] {
                     return Err(format!("EMPTY_SLOT: slot {} belum direkam", target + 1));
                 }
-                let stored = self.pages[page][target].clone();
+                let stored = {
+                    let slot_state = &self.pages[page][target];
+                    if slot_state.kind == SlotKind::Chase {
+                        let step_index = self.chase_runtime[page][target]
+                            .as_ref()
+                            .map(|runtime| runtime.step)
+                            .unwrap_or(0);
+                        slot_state
+                            .chase_steps
+                            .get(step_index)
+                            .map(|step| step.cue.clone())
+                            .unwrap_or_else(|| slot_state.clone())
+                    } else {
+                        slot_state.clone()
+                    }
+                };
                 for (index, fixture) in self.fixtures.iter_mut().enumerate() {
                     for channel in 0..fixture.programmer.len() {
                         if stored.masked(index, channel) {
@@ -1493,10 +2270,14 @@ impl EngineState {
                 }
                 self.pages[page][target] = self.pages[page][from].clone();
                 self.recorded[page][target] = true;
+                self.chase_runtime[page][target] = None;
+                self.scene_fades[page][target] = SceneFadeState::default();
                 if action == "move" {
                     self.pages[page][from] = SlotState::blank();
                     self.recorded[page][from] = false;
                     self.levels[page][from] = 0;
+                    self.chase_runtime[page][from] = None;
+                    self.scene_fades[page][from] = SceneFadeState::default();
                 }
             }
             "delete" => {
@@ -1505,11 +2286,14 @@ impl EngineState {
                 self.pages[page][target] = SlotState::blank();
                 self.recorded[page][target] = false;
                 self.levels[page][target] = 0;
+                self.scene_fades[page][target] = SceneFadeState::default();
+                self.chase_runtime[page][target] = None;
             }
             "off" => {
                 let target = require_slot(slot, &action)?;
                 let page = self.page_index();
                 self.levels[page][target] = 0;
+                self.sync_playback_runtime(page, target);
             }
             "select_all" => {
                 self.active_group = 0;
@@ -1562,6 +2346,44 @@ impl EngineState {
         Ok(())
     }
 
+    fn stored_cue(slot: &SlotState) -> Vec<StoredCueFixture> {
+        slot.fixtures
+            .iter()
+            .enumerate()
+            .map(|(index, values)| {
+                let length = slot.lengths[index] as usize;
+                let mut stored = Vec::with_capacity(length);
+                let mut mask = Vec::with_capacity(length);
+                for channel in 0..length {
+                    stored.push(values[channel]);
+                    mask.push(slot.mask[index][channel]);
+                }
+                StoredCueFixture {
+                    values: stored,
+                    mask,
+                }
+            })
+            .collect()
+    }
+
+    fn slot_from_stored(fixtures: &[StoredCueFixture]) -> SlotState {
+        let mut slot = SlotState::blank();
+        for (index, cue) in fixtures.iter().enumerate() {
+            if index >= FIXTURE_COUNT {
+                break;
+            }
+            slot.lengths[index] = cue.values.len() as u16;
+            for (channel, value) in cue.values.iter().enumerate() {
+                if channel >= MAX_CHANNELS_PER_FIXTURE {
+                    break;
+                }
+                slot.fixtures[index][channel] = *value;
+                slot.mask[index][channel] = cue.mask.get(channel).copied().unwrap_or(false);
+            }
+        }
+        slot
+    }
+
     pub fn to_document(&self) -> ShowDocument {
         ShowDocument {
             schema_version: SCHEMA_VERSION,
@@ -1590,24 +2412,31 @@ impl EngineState {
                 .map(|page| {
                     page.iter()
                         .map(|slot| StoredSlot {
-                            fixtures: slot
-                                .fixtures
+                            fixtures: Self::stored_cue(slot),
+                            kind: slot.kind.id().to_string(),
+                            chase_steps: slot
+                                .chase_steps
                                 .iter()
-                                .enumerate()
-                                .map(|(index, values)| {
-                                    let length = slot.lengths[index] as usize;
-                                    let mut stored = Vec::with_capacity(length);
-                                    let mut mask = Vec::with_capacity(length);
-                                    for channel in 0..length {
-                                        stored.push(values[channel]);
-                                        mask.push(slot.mask[index][channel]);
-                                    }
-                                    StoredCueFixture {
-                                        values: stored,
-                                        mask,
-                                    }
+                                .map(|step| StoredChaseStep {
+                                    fixtures: Self::stored_cue(&step.cue),
+                                    timing: step.timing.clone(),
                                 })
                                 .collect(),
+                            timing: if slot.timing == SceneTiming::default() {
+                                None
+                            } else {
+                                Some(slot.timing.clone())
+                            },
+                            chase_timing: if slot.kind == SlotKind::Chase {
+                                Some(slot.chase_timing.clone())
+                            } else {
+                                None
+                            },
+                            chase_options: if slot.kind == SlotKind::Chase {
+                                Some(slot.chase_options.clone())
+                            } else {
+                                None
+                            },
                         })
                         .collect()
                 })
@@ -1668,21 +2497,20 @@ impl EngineState {
                         slots
                             .iter()
                             .map(|stored| {
-                                let mut slot = SlotState::blank();
-                                for (index, cue) in stored.fixtures.iter().enumerate() {
-                                    if index >= FIXTURE_COUNT {
-                                        break;
-                                    }
-                                    slot.lengths[index] = cue.values.len() as u16;
-                                    for (channel, value) in cue.values.iter().enumerate() {
-                                        if channel >= MAX_CHANNELS_PER_FIXTURE {
-                                            break;
-                                        }
-                                        slot.fixtures[index][channel] = *value;
-                                        slot.mask[index][channel] =
-                                            cue.mask.get(channel).copied().unwrap_or(false);
-                                    }
-                                }
+                                let mut slot = Self::slot_from_stored(&stored.fixtures);
+                                slot.kind = SlotKind::parse(&stored.kind).unwrap_or_default();
+                                slot.timing = stored.timing.clone().unwrap_or_default();
+                                slot.chase_timing = stored.chase_timing.clone().unwrap_or_default();
+                                slot.chase_options =
+                                    stored.chase_options.clone().unwrap_or_default();
+                                slot.chase_steps = stored
+                                    .chase_steps
+                                    .iter()
+                                    .map(|step| ChaseStepState {
+                                        cue: Self::slot_from_stored(&step.fixtures),
+                                        timing: step.timing.clone(),
+                                    })
+                                    .collect();
                                 slot
                             })
                             .collect()
@@ -1815,6 +2643,7 @@ impl Engine {
                 shape.phase_ms = shape.phase_ms.saturating_add(delta_ms);
             }
         }
+        state.advance_timers(delta_ms);
         state.frame_id = state.frame_id.wrapping_add(1);
         let bundle = Arc::new(state.build_frame());
         drop(state);
@@ -2047,6 +2876,176 @@ mod tests {
         assert_eq!(after[2], 0);
         assert_eq!(after[3], before[3]);
     }
+
+    fn two_step_chase_state() -> EngineState {
+        let mut state = state_with_patch();
+        state.toggle_fixture(1).unwrap();
+        state.set_channel_fader(3, 100).unwrap();
+        state.set_channel_fader(4, 40).unwrap();
+        state.record_chase_step(1).unwrap();
+        state.console_action("clear", None, None).unwrap();
+        state.toggle_fixture(1).unwrap();
+        state.set_channel_fader(3, 200).unwrap();
+        state.set_channel_fader(4, 200).unwrap();
+        state.record_chase_step(1).unwrap();
+        state.console_action("clear", None, None).unwrap();
+        state
+    }
+
+    #[test]
+    fn chase_advances_by_global_time_and_loops() {
+        let mut state = two_step_chase_state();
+        state
+            .set_chase_timing(
+                1,
+                ChaseTiming {
+                    hw_ms: 0,
+                    hf_ms: 0,
+                    lw_ms: 0,
+                    lf_ms: 1000,
+                    link: true,
+                },
+                ChaseOptions {
+                    loop_playback: true,
+                    skip_first: 0,
+                },
+            )
+            .unwrap();
+        state.set_playback(1, u16::MAX).unwrap();
+        assert_eq!(state.resolved_all()[0][2], 100);
+        state.advance_timers(1000);
+        assert_eq!(state.chase_runtime[0][0].as_ref().unwrap().step, 1);
+        assert_eq!(state.resolved_all()[0][2], 200);
+        assert_eq!(state.resolved_all()[0][3], 40);
+        state.advance_timers(500);
+        assert_eq!(state.resolved_all()[0][3], 120);
+        state.advance_timers(500);
+        assert_eq!(state.chase_runtime[0][0].as_ref().unwrap().step, 0);
+        assert_eq!(state.resolved_all()[0][2], 100);
+    }
+
+    #[test]
+    fn chase_link_off_waits_for_manual_advance() {
+        let mut state = two_step_chase_state();
+        state
+            .set_chase_timing(
+                1,
+                ChaseTiming {
+                    hw_ms: 0,
+                    hf_ms: 0,
+                    lw_ms: 0,
+                    lf_ms: 1000,
+                    link: false,
+                },
+                ChaseOptions::default(),
+            )
+            .unwrap();
+        state.set_playback(1, u16::MAX).unwrap();
+        state.advance_timers(1000);
+        let runtime = state.chase_runtime[0][0].as_ref().unwrap();
+        assert!(runtime.waiting_link);
+        assert_eq!(runtime.step, 0);
+        state.chase_advance(1).unwrap();
+        let runtime = state.chase_runtime[0][0].as_ref().unwrap();
+        assert!(!runtime.waiting_link);
+        assert_eq!(runtime.step, 1);
+    }
+
+    #[test]
+    fn chase_stop_on_final_holds_last_step() {
+        let mut state = two_step_chase_state();
+        state
+            .set_chase_timing(
+                1,
+                ChaseTiming {
+                    hw_ms: 0,
+                    hf_ms: 0,
+                    lw_ms: 0,
+                    lf_ms: 1000,
+                    link: true,
+                },
+                ChaseOptions {
+                    loop_playback: false,
+                    skip_first: 0,
+                },
+            )
+            .unwrap();
+        state.set_playback(1, u16::MAX).unwrap();
+        state.advance_timers(1000);
+        state.advance_timers(1000);
+        let runtime = state.chase_runtime[0][0].as_ref().unwrap();
+        assert!(runtime.finished);
+        assert_eq!(runtime.step, 1);
+        assert_eq!(state.resolved_all()[0][2], 200);
+    }
+
+    #[test]
+    fn chase_step_timing_overrides_global_time() {
+        let mut state = two_step_chase_state();
+        state
+            .set_chase_timing(
+                1,
+                ChaseTiming {
+                    hw_ms: 0,
+                    hf_ms: 0,
+                    lw_ms: 0,
+                    lf_ms: 0,
+                    link: true,
+                },
+                ChaseOptions {
+                    loop_playback: false,
+                    skip_first: 0,
+                },
+            )
+            .unwrap();
+        state
+            .set_chase_step_timing(
+                1,
+                2,
+                Some(ChaseTiming {
+                    hw_ms: 0,
+                    hf_ms: 0,
+                    lw_ms: 0,
+                    lf_ms: 1000,
+                    link: true,
+                }),
+            )
+            .unwrap();
+        state.set_playback(1, u16::MAX).unwrap();
+        state.advance_timers(1);
+        assert_eq!(state.chase_runtime[0][0].as_ref().unwrap().step, 1);
+        assert_eq!(state.resolved_all()[0][3], 40);
+        state.advance_timers(500);
+        assert_eq!(state.resolved_all()[0][3], 120);
+        assert_eq!(state.resolved_all()[0][2], 200);
+    }
+
+    #[test]
+    fn scene_timing_mode1_fades_htp_and_ltp() {
+        let mut state = state_with_patch();
+        state.toggle_fixture(1).unwrap();
+        state.set_channel_fader(3, 100).unwrap();
+        state.set_channel_fader(4, 200).unwrap();
+        state.console_action("record", Some(1), None).unwrap();
+        state.console_action("clear", None, None).unwrap();
+        state
+            .set_scene_timing(
+                1,
+                SceneTiming {
+                    mode: 1,
+                    hw_ms: 0,
+                    hf_ms: 1000,
+                    lw_ms: 0,
+                    lf_ms: 1000,
+                },
+            )
+            .unwrap();
+        state.set_playback(1, u16::MAX).unwrap();
+        assert_eq!(state.resolved_all()[0][2], 0);
+        state.advance_timers(500);
+        assert_eq!(state.resolved_all()[0][2], 50);
+        assert_eq!(state.resolved_all()[0][3], 164);
+    }
 }
 
 impl EngineState {
@@ -2057,5 +3056,6 @@ impl EngineState {
                 shape.phase_ms = shape.phase_ms.saturating_add(delta);
             }
         }
+        self.advance_timers(delta);
     }
 }

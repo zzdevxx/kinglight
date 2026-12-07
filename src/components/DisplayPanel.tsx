@@ -27,9 +27,12 @@ import {
 } from "../lib/shapes";
 import {
   getSelectedShape,
+  type ChaseOptions,
+  type ChaseTiming,
   type FixtureProfile,
   type FrameSnapshot,
   type RunCommand,
+  type SceneTiming,
   type ShapeCategory,
   type ShapeDirection,
   type ShapeInterleave,
@@ -115,6 +118,29 @@ export function DisplayPanel({
 }: DisplayPanelProps) {
   const [editing, setEditing] = useState<{ key: NumericParam; text: string } | null>(null);
   const [profiles, setProfiles] = useState<FixtureProfile[]>([]);
+  const [timeSlot, setTimeSlot] = useState(1);
+  const [timeStep, setTimeStep] = useState(1);
+  const [timeScope, setTimeScope] = useState<"global" | "step">("global");
+  const [timeDraft, setTimeDraft] = useState({ hw: "0", hf: "0", lw: "0", lf: "500" });
+  useEffect(() => {
+    if (view.kind !== "time") return;
+    const chase = frame.chases?.find((item) => item.slot === timeSlot);
+    const source = chase
+      ? timeScope === "step"
+        ? (chase.stepTiming ?? chase.timing)
+        : chase.timing
+      : frame.timings?.[timeSlot - 1];
+    if (source) {
+      setTimeDraft({
+        hw: String(source.hwMs),
+        hf: String(source.hfMs),
+        lw: String(source.lwMs),
+        lf: String(source.lfMs),
+      });
+    }
+    // Draft hanya disinkronkan saat slot, step, atau scope berubah agar ketikan tidak ter-reset oleh frame tick.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view.kind, timeSlot, timeStep, timeScope]);
   useEffect(() => {
     setEditing(null);
   }, [view.kind]);
@@ -138,6 +164,76 @@ export function DisplayPanel({
   const selectedFixtures = frame.fixtures.filter((fixture) => fixture.selected);
   const selected = selectedFixtures[0];
   const recorded = frame.recordedSlots ?? [];
+  const playbackKinds = frame.playbackKinds ?? [];
+  const timeTiming: SceneTiming = frame.timings?.[timeSlot - 1] ?? {
+    mode: 0,
+    hwMs: 0,
+    hfMs: 0,
+    lwMs: 0,
+    lfMs: 0,
+  };
+  const timeChase = frame.chases?.find((chase) => chase.slot === timeSlot);
+  const selectedStep = clamp(timeStep, 1, Math.max(timeChase?.steps ?? 1, 1));
+  const parseDraftTiming = (): ChaseTiming | null => {
+    const hw = Number(timeDraft.hw);
+    const hf = Number(timeDraft.hf);
+    const lw = Number(timeDraft.lw);
+    const lf = Number(timeDraft.lf);
+    if (![hw, hf, lw, lf].every(Number.isFinite)) return null;
+    return {
+      hwMs: clamp(Math.round(hw), 0, 3600000),
+      hfMs: clamp(Math.round(hf), 0, 3600000),
+      lwMs: clamp(Math.round(lw), 0, 3600000),
+      lfMs: clamp(Math.round(lf), 0, 3600000),
+      link: timeChase?.timing.link ?? true,
+    };
+  };
+  const commitSceneTiming = (mode?: number) => {
+    const hw = Number(timeDraft.hw);
+    const hf = Number(timeDraft.hf);
+    const lw = Number(timeDraft.lw);
+    const lf = Number(timeDraft.lf);
+    if (![hw, hf, lw, lf].every(Number.isFinite)) return;
+    void run("scene-timing", () =>
+      commands.setSceneTiming(timeSlot, {
+        mode: mode ?? timeTiming.mode,
+        hwMs: clamp(Math.round(hw), 0, 3600000),
+        hfMs: clamp(Math.round(hf), 0, 3600000),
+        lwMs: clamp(Math.round(lw), 0, 3600000),
+        lfMs: clamp(Math.round(lf), 0, 3600000),
+      }),
+    );
+  };
+  const commitChaseGlobal = (
+    timingPatch?: Partial<ChaseTiming>,
+    optionsPatch?: Partial<ChaseOptions>,
+  ) => {
+    if (!timeChase) return;
+    const timing: ChaseTiming = {
+      ...(parseDraftTiming() ?? timeChase.timing),
+      ...timingPatch,
+    };
+    const options: ChaseOptions = {
+      loopPlayback: timeChase.options.loopPlayback,
+      skipFirst: timeChase.options.skipFirst,
+      ...optionsPatch,
+    };
+    void run("chase-timing", () => commands.setChaseTiming(timeSlot, timing, options));
+  };
+  const commitStepTiming = (simple: boolean) => {
+    if (!timeChase) return;
+    if (simple) {
+      void run("chase-step-timing", () =>
+        commands.setChaseStepTiming(timeSlot, selectedStep, null),
+      );
+      return;
+    }
+    const timing = parseDraftTiming();
+    if (!timing) return;
+    void run("chase-step-timing", () =>
+      commands.setChaseStepTiming(timeSlot, selectedStep, timing),
+    );
+  };
 
   const commitParam = (key: NumericParam, text: string) => {
     if (text.trim() === "") return;
@@ -301,7 +397,23 @@ export function DisplayPanel({
               BY FIXTURE
             </button>
           </div>
+          <button
+            type="button"
+            className="kl-key kl-screen-btn"
+            onClick={() => onView({ kind: "record-chase" })}
+          >
+            REKAM CHASE STEP
+          </button>
           {slotPicker("RECORD / PILIH SLOT")}
+        </div>
+      );
+    }
+
+    if (view.kind === "record-chase") {
+      return (
+        <div>
+          <p className="kl-note">Programmer saat ini direkam sebagai step berikutnya pada chase terpilih.</p>
+          {slotPicker("RECORD CHASE STEP / PILIH SLOT")}
         </div>
       );
     }
@@ -615,14 +727,263 @@ export function DisplayPanel({
     }
 
     if (view.kind === "time") {
-      const speedVal = Number((params.bpm ?? 6).toFixed(2));
+      const kindLabel = playbackKinds[timeSlot - 1] ?? "empty";
+      const isChase = kindLabel === "chase" && timeChase !== undefined;
+      const timeField = (label: string, key: "hw" | "hf" | "lw" | "lf") => (
+        <label className="kl-time-field">
+          <span>{label} (ms)</span>
+          <input
+            className="num"
+            type="number"
+            min={0}
+            max={3600000}
+            step={100}
+            value={timeDraft[key]}
+            aria-label={`${label} dalam milidetik`}
+            onChange={(event) =>
+              setTimeDraft((draft) => ({ ...draft, [key]: event.target.value }))
+            }
+          />
+        </label>
+      );
+      const fields = (
+        <div className="kl-time-fields">
+          {timeField("HW", "hw")}
+          {timeField("HF", "hf")}
+          {timeField("LW", "lw")}
+          {timeField("LF", "lf")}
+        </div>
+      );
       return (
         <div className="kl-time-screen">
-          <p className="kl-prompt">TIME / SHAPE BPM</p>
-          <div className="kl-param-grid">
-            {paramCard("bpm", "size-speed", "B", `SPEED : ${speedVal} BPM`, "Speed")}
+          <p className="kl-prompt">{`TIME / SLOT ${timeSlot} ${kindLabel.toUpperCase()}`}</p>
+          <div className="kl-slot-grid" role="group" aria-label="Pilih slot waktu">
+            {Array.from({ length: 16 }, (_, index) => index + 1).map((slot) => (
+              <button
+                key={slot}
+                type="button"
+                className={`kl-key kl-key-slot num${recorded[slot - 1] ? " is-recorded" : ""}`}
+                aria-pressed={slot === timeSlot}
+                aria-label={`Slot waktu ${slot} ${playbackKinds[slot - 1] ?? "empty"}`}
+                onClick={() => {
+                  setTimeSlot(slot);
+                  setTimeStep(1);
+                }}
+              >
+                {String(slot).padStart(2, "0")}
+              </button>
+            ))}
           </div>
-          <p className="kl-note">Klik kartu atau putar encoder B untuk atur BPM shape.</p>
+          {isChase && timeChase ? (
+            <>
+              <div className="kl-btn-row kl-btn-row-2" role="group" aria-label="Ruang lingkup waktu chase">
+                <button
+                  type="button"
+                  className="kl-key kl-screen-btn"
+                  aria-pressed={timeScope === "global"}
+                  onClick={() => setTimeScope("global")}
+                >
+                  GLOBAL
+                </button>
+                <button
+                  type="button"
+                  className="kl-key kl-screen-btn"
+                  aria-pressed={timeScope === "step"}
+                  onClick={() => setTimeScope("step")}
+                >
+                  PER STEP
+                </button>
+              </div>
+              {fields}
+              {timeScope === "global" ? (
+                <>
+                  <div className="kl-btn-row kl-btn-row-3" role="group" aria-label="Opsi chase">
+                    <button
+                      type="button"
+                      className="kl-key kl-screen-btn"
+                      aria-pressed={timeChase.timing.link}
+                      onClick={() => commitChaseGlobal({ link: !timeChase.timing.link })}
+                    >
+                      {timeChase.timing.link ? "LINK ON" : "LINK OFF"}
+                    </button>
+                    <button
+                      type="button"
+                      className="kl-key kl-screen-btn"
+                      aria-pressed={timeChase.options.loopPlayback}
+                      onClick={() =>
+                        commitChaseGlobal(undefined, {
+                          loopPlayback: !timeChase.options.loopPlayback,
+                        })
+                      }
+                    >
+                      {timeChase.options.loopPlayback ? "LOOP" : "STOP FINAL"}
+                    </button>
+                    <button
+                      type="button"
+                      className="kl-key kl-screen-btn"
+                      aria-label={`Lewati waktu pertama, saat ini ${timeChase.options.skipFirst}`}
+                      onClick={() =>
+                        commitChaseGlobal(undefined, {
+                          skipFirst: (timeChase.options.skipFirst + 1) % 3,
+                        })
+                      }
+                    >
+                      {`SKIP1: ${timeChase.options.skipFirst}`}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className="kl-key kl-screen-btn"
+                    onClick={() => commitChaseGlobal()}
+                  >
+                    SAVE GLOBAL TIME
+                  </button>
+                </>
+              ) : (
+                <>
+                  <p className="kl-note">
+                    {timeChase.stepTiming
+                      ? "Complex step: step ini punya waktu sendiri."
+                      : "Simple step: step ini memakai waktu global."}
+                  </p>
+                  <div className="kl-btn-row kl-btn-row-3" role="group" aria-label="Pilih step chase">
+                    <button
+                      type="button"
+                      className="kl-key kl-screen-btn"
+                      disabled={selectedStep <= 1}
+                      onClick={() => setTimeStep(selectedStep - 1)}
+                    >
+                      STEP -
+                    </button>
+                    <span className="kl-note num">{`STEP ${selectedStep}/${timeChase.steps}`}</span>
+                    <button
+                      type="button"
+                      className="kl-key kl-screen-btn"
+                      disabled={selectedStep >= timeChase.steps}
+                      onClick={() => setTimeStep(selectedStep + 1)}
+                    >
+                      STEP +
+                    </button>
+                  </div>
+                  <div className="kl-btn-row kl-btn-row-2" role="group" aria-label="Simpan waktu step">
+                    <button
+                      type="button"
+                      className="kl-key kl-screen-btn"
+                      onClick={() => commitStepTiming(false)}
+                    >
+                      SAVE STEP TIME
+                    </button>
+                    <button
+                      type="button"
+                      className="kl-key kl-screen-btn"
+                      onClick={() => commitStepTiming(true)}
+                    >
+                      SIMPLE / GLOBAL
+                    </button>
+                  </div>
+                </>
+              )}
+              <div className="kl-btn-row kl-btn-row-2" role="group" aria-label="Edit step chase">
+                <button
+                  type="button"
+                  className="kl-key kl-screen-btn"
+                  onClick={() =>
+                    void run("chase-include-step", () =>
+                      commands.includeChaseStep(timeSlot, selectedStep),
+                    )
+                  }
+                >
+                  INCLUDE STEP
+                </button>
+                <button
+                  type="button"
+                  className="kl-key kl-screen-btn"
+                  disabled={!timeChase.waitingLink}
+                  onClick={() => void run("chase-advance", () => commands.chaseAdvance(timeSlot))}
+                >
+                  NEXT STEP
+                </button>
+              </div>
+              <div className="kl-btn-row kl-btn-row-2" role="group" aria-label="Tulis step chase dari programmer">
+                <button
+                  type="button"
+                  className="kl-key kl-screen-btn"
+                  onClick={() =>
+                    void run("chase-overwrite-step", () =>
+                      commands.setChaseStep(timeSlot, selectedStep, false),
+                    )
+                  }
+                >
+                  OVERWRITE STEP
+                </button>
+                <button
+                  type="button"
+                  className="kl-key kl-screen-btn"
+                  onClick={() =>
+                    void run("chase-insert-step", () =>
+                      commands.setChaseStep(timeSlot, selectedStep, true),
+                    )
+                  }
+                >
+                  INSERT STEP
+                </button>
+              </div>
+              <div className="kl-btn-row kl-btn-row-2" role="group" aria-label="Hapus chase">
+                <button
+                  type="button"
+                  className="kl-key kl-screen-btn"
+                  onClick={() =>
+                    void run("chase-delete-step", () =>
+                      commands.deleteChaseStep(timeSlot, selectedStep),
+                    )
+                  }
+                >
+                  DELETE STEP
+                </button>
+                <button
+                  type="button"
+                  className="kl-key kl-screen-btn"
+                  onClick={() => void run("chase-clear", () => commands.clearChase(timeSlot))}
+                >
+                  CLEAR CHASE
+                </button>
+              </div>
+              <p className="kl-note">
+                {timeChase.waitingLink
+                  ? "Link off: chase menunggu. Tekan NEXT STEP atau tombol slot chase."
+                  : timeChase.finished
+                    ? "Chase berhenti di step akhir."
+                    : `Step berjalan: ${timeChase.currentStep || 1}/${timeChase.steps}`}
+              </p>
+            </>
+          ) : (
+            <>
+              <div className="kl-btn-row kl-btn-row-4" role="group" aria-label="Mode waktu scene">
+                {[0, 1, 2, 3].map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    className="kl-key kl-screen-btn num"
+                    aria-pressed={timeTiming.mode === mode}
+                    onClick={() => commitSceneTiming(mode)}
+                  >
+                    {mode}
+                  </button>
+                ))}
+              </div>
+              {fields}
+              <button
+                type="button"
+                className="kl-key kl-screen-btn"
+                onClick={() => commitSceneTiming()}
+              >
+                SAVE SCENE TIME
+              </button>
+              <p className="kl-note">
+                Mode 0 mengikuti fader. Mode 1 fade HTP dan LTP. Mode 2 LTP dari data awal mengikuti fader. Mode 3 LTP awal 0 mengikuti fader.
+              </p>
+            </>
+          )}
         </div>
       );
     }

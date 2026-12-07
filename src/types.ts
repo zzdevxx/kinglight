@@ -43,6 +43,39 @@ export interface ChannelRow {
   edited: boolean;
 }
 
+export interface SceneTiming {
+  mode: number;
+  hwMs: number;
+  hfMs: number;
+  lwMs: number;
+  lfMs: number;
+}
+
+export interface ChaseTiming {
+  hwMs: number;
+  hfMs: number;
+  lwMs: number;
+  lfMs: number;
+  link: boolean;
+}
+
+export interface ChaseOptions {
+  loopPlayback: boolean;
+  skipFirst: number;
+}
+
+export interface ChaseSnapshot {
+  slot: number;
+  steps: number;
+  currentStep: number;
+  playing: boolean;
+  waitingLink: boolean;
+  finished: boolean;
+  timing: ChaseTiming;
+  options: ChaseOptions;
+  stepTiming: ChaseTiming | null;
+}
+
 export interface ShapeSnapshot {
   id: number;
   kind: string;
@@ -77,6 +110,8 @@ export interface FrameSnapshot {
   faderLabels: string[];
   faderValues: number[];
   faderEdits: boolean[];
+  timings: SceneTiming[];
+  chases: ChaseSnapshot[];
 }
 
 export type ShapeInterleave = "none" | "even" | "odd";

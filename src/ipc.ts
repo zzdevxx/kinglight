@@ -1,9 +1,12 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
+  ChaseOptions,
+  ChaseTiming,
   EncoderMode,
   FixtureProfile,
   FrameSnapshot,
   RecordMode,
+  SceneTiming,
   ShapeParams,
 } from "./types";
 
@@ -55,6 +58,31 @@ export const commands = {
 
   setFlash: (slot: number, active: boolean) =>
     invoke<FrameSnapshot>("set_flash", { slot, active }),
+
+  setSceneTiming: (slot: number, timing: SceneTiming) =>
+    invoke<FrameSnapshot>("set_scene_timing", { slot, timing }),
+
+  setChaseTiming: (slot: number, timing: ChaseTiming, options: ChaseOptions) =>
+    invoke<FrameSnapshot>("set_chase_timing", { slot, timing, options }),
+
+  setChaseStepTiming: (slot: number, step: number, timing: ChaseTiming | null) =>
+    invoke<FrameSnapshot>("set_chase_step_timing", { slot, step, timing }),
+
+  recordChaseStep: (slot: number) =>
+    invoke<FrameSnapshot>("record_chase_step", { slot }),
+
+  setChaseStep: (slot: number, step: number, insert: boolean) =>
+    invoke<FrameSnapshot>("set_chase_step", { slot, step, insert }),
+
+  includeChaseStep: (slot: number, step: number) =>
+    invoke<FrameSnapshot>("include_chase_step", { slot, step }),
+
+  deleteChaseStep: (slot: number, step: number) =>
+    invoke<FrameSnapshot>("delete_chase_step", { slot, step }),
+
+  clearChase: (slot: number) => invoke<FrameSnapshot>("clear_chase", { slot }),
+
+  chaseAdvance: (slot: number) => invoke<FrameSnapshot>("chase_advance", { slot }),
 
   consoleAction: (action: string, slot?: number, source?: number) =>
     invoke<FrameSnapshot>("console_action", {

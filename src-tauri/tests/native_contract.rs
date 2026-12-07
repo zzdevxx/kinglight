@@ -4,7 +4,8 @@ use kinglight_lib::engine::{
     shape_values_for, validate_shape_kind, validate_shape_params, Engine, EngineState, SHAPE_KINDS,
 };
 use kinglight_lib::model::{
-    EncoderMode, Interleave, OutputStatusCore, RecordMode, ShapeDirection, ShapeParams,
+    ChaseOptions, ChaseTiming, EncoderMode, Interleave, OutputStatusCore, RecordMode,
+    SceneTiming, ShapeDirection, ShapeParams,
 };
 use kinglight_lib::profile::{find_profile, MH19_ID, PAR8_ID};
 use kinglight_lib::storage::{validate_document, ShowDocument};
@@ -576,6 +577,85 @@ fn six_page_show_and_five_page_show_are_both_valid() {
     assert!(engine
         .mutate(&output(), |state| state.set_page_count(4).map(|_| ()))
         .is_err());
+}
+
+#[test]
+fn showfile_roundtrip_preserves_chase_steps_and_timings() {
+    let engine = Engine::new();
+    act(&engine, |state| {
+        state.toggle_fixture(1)?;
+        state.set_channel_fader(3, 100)?;
+        state.record_chase_step(1)?;
+        state.console_action("clear", None, None)?;
+        state.toggle_fixture(1)?;
+        state.set_channel_fader(3, 200)?;
+        state.record_chase_step(1)?;
+        state.console_action("clear", None, None)?;
+        state.set_chase_timing(
+            1,
+            ChaseTiming {
+                hw_ms: 100,
+                hf_ms: 200,
+                lw_ms: 0,
+                lf_ms: 1000,
+                link: false,
+            },
+            ChaseOptions {
+                loop_playback: false,
+                skip_first: 2,
+            },
+        )?;
+        state.set_chase_step_timing(
+            1,
+            2,
+            Some(ChaseTiming {
+                hw_ms: 0,
+                hf_ms: 0,
+                lw_ms: 0,
+                lf_ms: 250,
+                link: true,
+            }),
+        )?;
+        state.set_scene_timing(
+            2,
+            SceneTiming {
+                mode: 1,
+                hw_ms: 10,
+                hf_ms: 300,
+                lw_ms: 20,
+                lf_ms: 400,
+            },
+        )
+    });
+
+    let document = engine.document();
+    assert!(validate_document(&document).is_ok());
+    let slot = &document.pages[0][0];
+    assert_eq!(slot.kind, "chase");
+    assert_eq!(slot.chase_steps.len(), 2);
+    assert_eq!(slot.chase_steps[0].fixtures[0].values[2], 100);
+    assert_eq!(slot.chase_steps[1].fixtures[0].values[2], 200);
+    assert_eq!(slot.chase_steps[1].timing.as_ref().unwrap().lf_ms, 250);
+
+    let json = serde_json::to_string(&document).unwrap();
+    let loaded: ShowDocument = serde_json::from_str(&json).unwrap();
+    assert!(validate_document(&loaded).is_ok());
+    let restored = Engine::new();
+    restored.replace_show(&loaded).expect("show replaces state");
+    let frame = restored.snapshot(&output());
+    assert_eq!(frame.playback_kinds[0], "chase");
+    assert_eq!(frame.chases.len(), 1);
+    let chase = &frame.chases[0];
+    assert_eq!(chase.slot, 1);
+    assert_eq!(chase.steps, 2);
+    assert!(!chase.timing.link);
+    assert_eq!(chase.timing.lf_ms, 1000);
+    assert!(!chase.options.loop_playback);
+    assert_eq!(chase.options.skip_first, 2);
+    // step_timing pada snapshot adalah waktu step yang sedang berjalan; step pertama memakai waktu global.
+    assert!(chase.step_timing.is_none());
+    assert_eq!(frame.timings[1].mode, 1);
+    assert_eq!(frame.timings[1].hf_ms, 300);
 }
 
 #[test]
