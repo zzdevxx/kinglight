@@ -11,6 +11,10 @@ Simulator konsol lighting untuk Windows, dengan preview beam dan output Art-Net 
 
 [Unduh aplikasi](https://zzdree.my.id/kinglight/) · [Rilis](https://github.com/zzdevxx/kinglight/releases/latest)
 
+## Lokasi data
+
+Saat dijalankan dari checkout (termasuk `src-tauri/target/release/kinglight.exe`), showfile dan profil WebView disimpan di `.appdata/` dalam folder proyek, sehingga folder proyek tetap mandiri. Build installer yang berada di luar checkout memakai direktori data bawaan Tauri. Variabel `KINGLIGHT_DATA_DIR` dengan path absolut mengarahkan semua data tulis ke lokasi lain.
+
 ## Memakai simulator
 
 Buka aplikasi untuk melihat panggung. Pilih unit atau grup, lalu buka **Shape > Playback Shape** untuk memilih gerakan. **Play Shape** menjalankan bentuk di preview. Mode **Compact** menyisakan display dan encoder agar panggung terlihat lebih luas. Pengaturan show dan jaringan tersedia lewat toolbar.
