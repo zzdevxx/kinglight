@@ -2,7 +2,7 @@
 
 Simulator konsol lighting untuk Windows. Tauri 2 + Rust + React 19 + Three.js, dengan output Art-Net native.
 
-Dokumen ini adalah kontrak lintas repo. Setiap angka dan hash di sini diambil dari berkas aktual pada 2 Desember 2026.
+Dokumen ini adalah kontrak lintas repo. Setiap angka dan hash di sini diambil dari berkas aktual pada 8 Desember 2026.
 
 ---
 
@@ -23,15 +23,15 @@ Sisi portal: [../kinglight-download/ECOSYSTEM.md](../kinglight-download/ECOSYSTE
 
 | Field | Nilai |
 |:---|:---|
-| Versi | `0.2.0` (tag `v0.2.0`) |
+| Versi | `0.3.1` (tag `v0.3.1`) |
 | Berkas versi | `VERSION`, `package.json`, `src-tauri/Cargo.toml` |
-| Commit sumber | `90cccb67b3dc3504926fbb1c2b6673c0af0b3b46` |
-| Installer | `Kinglight_0.2.0_x64-setup.exe` |
-| Ukuran installer | 2.126.488 byte |
-| SHA-256 installer | `8166f838dcf283ba17e36a034dca5fc1f45a62582d2eb2f52a30e32b5a9e88eb` |
-| Portable | `Kinglight_0.2.0_x64-portable.zip` |
-| Ukuran portable | 2.382.842 byte |
-| SHA-256 portable | `3f18c8e324bf919b50443f11110c3c59663efcc4ed44cdec05115c64c7a7f357` |
+| Commit sumber | `043c54f005313eeb2379aca559b556f2ad8c4c78` |
+| Installer | `Kinglight_0.3.1_x64-setup.exe` |
+| Ukuran installer | 2.209.817 byte |
+| SHA-256 installer | `735d9317428f16a4d9827f2e3f056a33d824c0df87fd24e44042a7665f7665f7` |
+| Portable | `Kinglight_0.3.1_x64-portable.zip` |
+| Ukuran portable | 2.486.213 byte |
+| SHA-256 portable | `51e86c6ac3b2852002296245f50f9c75d8ed0c5eecacd5514c1164198749c152` |
 | Dikonsumsi oleh | `kinglight-download/release.json` |
 
 ---
@@ -81,14 +81,14 @@ Dokumen produk di akar repo: `PRD.md`, `ERD.md`, `BLUEPRINT.md`, `DOCUMENTATION.
 
 | Pemeriksaan | Hasil |
 |:---|:---|
-| `VERSION` | `0.2.0` |
-| `package.json` version | `0.2.0` |
-| `release.json` di portal | tag `v0.2.0`, dua artefak, hash terisi |
-| Branch | `main`, belum ada upstream terkonfigurasi |
+| `VERSION` | `0.3.1` |
+| `package.json` version | `0.3.1` |
+| `release.json` di portal | tag `v0.3.1`, dua artefak, hash terisi |
+| Branch | `main`, tersinkron ke tiga remote |
 | Remote | `origin`, `codeberg`, `github` |
 | Build terakhir | lolos (lihat `PROGRESS.md`) |
 
-Catatan: branch `main` belum punya upstream. Itu bukan kegagalan build, tetapi berarti `git push` polos tidak punya tujuan default. Sinkronisasi harus lewat `sync_cloud.py`.
+Catatan: sinkronisasi branch memakai `sync_cloud.py`; tag rilis didorong eksplisit ke ketiga remote.
 
 ---
 

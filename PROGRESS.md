@@ -2,7 +2,7 @@
 
 Diperbarui: 2026-12-08.
 
-## Progres v0.3.0 (belum dirilis)
+## Progres v0.3.1 (dirilis)
 
 Perubahan engine dan UI pada sesi ini: profil fixture bawaan (MH19 19CH, PAR 8CH, Generic 16CH, Generic 32CH), patch per fixture dengan validasi rentang 1..256 tanpa tumpang tindih, engine nilai per kanal dengan resolusi HTP/LTP, record by channel dan by fixture, merge/replace slot, sampai 10 shape paralel dengan fase independen, flash slot, pageCount 5 atau 6, dan format show schema v2 dengan migrasi otomatis dari schema v1.
 
@@ -12,8 +12,13 @@ Perubahan engine dan UI pada sesi ini: profil fixture bawaan (MH19 19CH, PAR 8CH
 | `npx tsc --noEmit` | Lulus tanpa error tipe |
 | `npm test` | 30 tes Vitest lulus (2 file tes); 0 gagal |
 | `npm run build` | TypeScript dan Vite production build lulus |
+| `npm run tauri -- build` v0.3.1 | Installer NSIS `Kinglight_0.3.1_x64-setup.exe` 2.209.817 byte; SHA-256 `735d9317428f16a4d9827f2e3f056a33d824c0df87fd24e44042a7665f7665f7` |
+| Portable ZIP v0.3.1 | `Kinglight_0.3.1_x64-portable.zip` 2.486.213 byte; SHA-256 `51e86c6ac3b2852002296245f50f9c75d8ed0c5eecacd5514c1164198749c152`; berisi `kinglight.exe` |
+| Smoke v0.3.1 | Proses hidup dengan judul `Kinglight`; mode konsol penuh tampil dan screenshot portal 1440x810 diambil dari biner ini |
+| GitHub Release v0.3.1 | Dipublikasikan `2026-12-07T20:31:37Z` dari commit `043c54f005313eeb2379aca559b556f2ad8c4c78`; aset diunduh ulang dan cocok ukuran serta SHA-256 |
+| Tes portal | 39 tes `node --test` lulus; 0 gagal |
 
-Batas v0.3.0: chase dan fade time belum tersedia (rencana v0.4.0). Art-Net hanya teruji ke receiver loopback; node fisik belum teruji.
+Batas v0.3.1: chase dan fade time belum tersedia (rencana v0.4.0). Art-Net hanya teruji ke receiver loopback; node fisik belum teruji. Build v0.3.0 tidak ditimpa; v0.3.1 adalah rilis perbaikan yang dipakai portal.
 
 ## Progres pasca-v0.2.0 (commit d1f7fd9)
 
