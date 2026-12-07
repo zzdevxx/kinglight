@@ -17,9 +17,9 @@ async function get(path) {
 const checks = [];
 const pages = [
   ['./', 'Kinglight'],
-  ['./privacy.html', 'Privasi'],
-  ['./terms.html', 'Ketentuan'],
-  ['./data-deletion.html', 'Hapus data'],
+  ['./privacy.html', 'Privacy'],
+  ['./terms.html', 'Terms'],
+  ['./data-deletion.html', 'Data deletion'],
   ['./release.json', 'schemaVersion'],
 ];
 
