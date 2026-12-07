@@ -2,6 +2,24 @@
 
 Diperbarui: 2026-12-08.
 
+## Progres v0.4.0 (dirilis)
+
+Perubahan engine dan UI pada sesi ini: chase sampai 100 step per slot (record dari programmer, overwrite, insert, include, delete per step), mesin waktu scene HW/HF/LW/LF dengan mode 0 sampai 3 mengikuti manual KK-256A, waktu chase global dan per step dengan Link ON/OFF, opsi loop/stop pada step akhir dan skip waktu pertama, menu Time sebagai editor waktu slot terpilih, serta panel konsol yang dapat diseret pada gagang tepi atas, dipindahkan dengan tombol panah, dan dikembalikan dengan klik ganda.
+
+| Pengujian (sesi v0.4.0) | Hasil teramati |
+|---|---|
+| `cargo test --manifest-path src-tauri/Cargo.toml` | 31 tes lib + 23 tes kontrak native lulus; 0 gagal |
+| `npx tsc --noEmit` | Lulus tanpa error tipe |
+| `npm test` | 31 tes Vitest lulus (2 file tes); 0 gagal |
+| `npm run build` | TypeScript dan Vite production build lulus |
+| `npm run tauri -- build` v0.4.0 | Installer NSIS `Kinglight_0.4.0_x64-setup.exe` 2.248.628 byte; SHA-256 `030ee9000cea574627a0df4eebc4ac8a82568b7e105d88f617409b5c36904f3c` |
+| Portable ZIP v0.4.0 | `Kinglight_0.4.0_x64-portable.zip` 2.534.108 byte; SHA-256 `730d2e1e1469b6559e3556decd55240fa26a79358599651157c2eee5c6e17b42`; berisi `kinglight.exe` |
+| Smoke v0.4.0 | Proses hidup dengan judul `Kinglight` pada ukuran klien 1440x810; mode konsol penuh tampil; gagang panel terdeteksi pada (960,319) dan berpindah 72px lewat 3x Shift+Atas, kembali ke posisi awal lewat klik ganda; screenshot portal 1440x810 diambil dari biner ini |
+| GitHub Release v0.4.0 | Dipublikasikan `2026-12-07T21:13:04Z` dari commit `d0adc12cee5af55d47d8068cd81cceb3238595ef`; tag `v0.4.0` menunjuk commit sumber |
+| Tes portal | 39 tes `node --test` lulus; 0 gagal |
+
+Batas v0.4.0: setup/backup USB perangkat keras dan playback parameter shape (static/timed) belum tersedia (rencana v0.5.0). Art-Net hanya teruji ke receiver loopback; node fisik belum teruji. Installer tidak ditandatangani.
+
 ## Progres v0.3.1 (dirilis)
 
 Perubahan engine dan UI pada sesi ini: profil fixture bawaan (MH19 19CH, PAR 8CH, Generic 16CH, Generic 32CH), patch per fixture dengan validasi rentang 1..256 tanpa tumpang tindih, engine nilai per kanal dengan resolusi HTP/LTP, record by channel dan by fixture, merge/replace slot, sampai 10 shape paralel dengan fase independen, flash slot, pageCount 5 atau 6, dan format show schema v2 dengan migrasi otomatis dari schema v1.
