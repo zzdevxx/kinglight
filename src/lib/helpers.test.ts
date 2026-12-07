@@ -4,14 +4,14 @@ import {
   encoderDisplayValue,
   encoderPlateValue,
   encoderTargets,
-  fixtureChannelRows,
-  fixtureDmxStart,
+  firstFreeStart,
   formatDmxAddress,
   HOME_VIEW,
   nextEncoderPair,
+  pageNumbers,
   viewBack,
 } from "./console";
-import { faderDefinitions, formatFixtureChannelButton } from "./faders";
+import { faderDefinitions } from "./faders";
 import { byteTo16, clamp16, formatChannelValue, formatError } from "./format";
 import {
   categoryForKind,
@@ -141,24 +141,22 @@ describe("value formatting", () => {
 });
 
 describe("fader mapping", () => {
-  it("maps bank 1 to eight usable channels and eight disabled slots", () => {
+  it("maps bank 1 to channels 1-16 with absolute attributes", () => {
     const first = faderDefinitions("fixture", 1, 1);
     expect(first).toHaveLength(16);
     expect(first[0].attribute).toBe("ch1");
     expect(first[7].attribute).toBe("ch8");
     expect(first[15].attribute).toBe("ch16");
-    expect(first.slice(0, 8).every((strip) => !strip.disabled)).toBe(true);
-    expect(first.slice(8).every((strip) => strip.disabled && strip.label === "-")).toBe(true);
+    expect(first.every((strip) => !strip.disabled)).toBe(true);
   });
 
-  it("keeps bank 2 attributes relative to the selected fixture", () => {
+  it("keeps bank 2 attributes absolute (17-32)", () => {
     const second = faderDefinitions("fixture", 2, 1);
     expect(second[0].channel).toBe(17);
     expect(second[15].channel).toBe(32);
-    expect(second[0].attribute).toBe("ch1");
-    expect(second[7].attribute).toBe("ch8");
-    expect(second[15].attribute).toBe("ch16");
-    expect(second.every((strip) => strip.disabled)).toBe(true);
+    expect(second[0].attribute).toBe("ch17");
+    expect(second[7].attribute).toBe("ch24");
+    expect(second[15].attribute).toBe("ch32");
   });
 
   it("maps playback strips to the active page and slot", () => {
@@ -202,29 +200,16 @@ describe("console menu helpers", () => {
     ).toBe("0/360");
   });
 
-  it("computes fixture DMX start address, channel table rows, and fader button labels", () => {
-    expect(fixtureDmxStart(1)).toBe(1);
-    expect(fixtureDmxStart(12)).toBe(89);
-    expect(formatDmxAddress(89)).toBe("089");
+  it("computes page lists, first free patch start, and address labels", () => {
+    expect(pageNumbers(5)).toEqual([1, 2, 3, 4, 5]);
+    expect(pageNumbers(6)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(formatDmxAddress(210)).toBe("210");
 
-    const dmx = new Array<number>(512).fill(0);
-    dmx[88] = 255;
-    dmx[89] = 128;
-    dmx[95] = 64;
-    const rows = fixtureChannelRows(12, dmx);
-    expect(rows).toHaveLength(8);
-    expect(rows[0]).toEqual({ index: 0, channel: 1, address: 89, name: "Dimmer", value: 255 });
-    expect(rows[1]).toEqual({ index: 1, channel: 2, address: 90, name: "Pan", value: 128 });
-    expect(rows[7]).toEqual({ index: 7, channel: 8, address: 96, name: "Blue", value: 64 });
-
-    const defs = faderDefinitions("fixture", 1, 1);
-    expect(formatFixtureChannelButton(null, defs[0])).toBe("-");
-    expect(formatFixtureChannelButton(12, defs[0])).toBe("089");
-    expect(formatFixtureChannelButton(12, defs[7])).toBe("096");
-    expect(formatFixtureChannelButton(12, defs[8])).toBe("-");
-
-    const playDefs = faderDefinitions("playback", 1, 1);
-    expect(formatFixtureChannelButton(12, playDefs[0])).toBe("01");
+    const patches = [
+      { slot: 1, label: "Unit 01", patched: true, profileId: "mh19-video", profileName: "MH19", footprint: 19, start: 1, end: 19 },
+    ];
+    expect(firstFreeStart(patches, 19)).toBe(20);
+    expect(firstFreeStart(patches, 250)).toBeNull();
   });
 
   it("formats spaced shape menu labels, encoder plate values, and encoder pair cycling", () => {
@@ -245,24 +230,12 @@ describe("console menu helpers", () => {
     expect(nextEncoderPair("rep-spr")).toBe("pan-tilt");
   });
 
-  it("handles fallback channelValues, clamping, and non-finite fixture slots safely", () => {
-    expect(fixtureDmxStart(Number.NaN)).toBe(1);
-    expect(fixtureDmxStart(0)).toBe(1);
-    expect(fixtureDmxStart(16)).toBe(121);
-    expect(fixtureDmxStart(99)).toBe(121);
+  it("handles fallback page counts and address clamping safely", () => {
+    expect(pageNumbers(Number.NaN)).toEqual([1, 2, 3, 4, 5]);
+    expect(pageNumbers(0)).toEqual([1, 2, 3, 4, 5]);
+    expect(pageNumbers(6)).toEqual([1, 2, 3, 4, 5, 6]);
     expect(formatDmxAddress(0)).toBe("001");
-    expect(formatDmxAddress(999)).toBe("512");
-
-    const fallbackRows = fixtureChannelRows(1, [], [-5, 128.6, 300]);
-    expect(fallbackRows[0].value).toBe(0);
-    expect(fallbackRows[1].value).toBe(129);
-    expect(fallbackRows[2].value).toBe(255);
-    expect(fallbackRows[7].value).toBe(0);
-
-    const defs = faderDefinitions("fixture", 1, 1);
-    expect(formatFixtureChannelButton(Number.NaN, defs[0])).toBe("-");
-    expect(formatFixtureChannelButton(16, defs[7])).toBe("128");
-    expect(formatFixtureChannelButton(20, defs[0])).toBe("121");
+    expect(formatDmxAddress(999)).toBe("256");
 
     expect(viewBack(HOME_VIEW)).toEqual(HOME_VIEW);
     expect(viewBack({ kind: "setup" })).toEqual(HOME_VIEW);

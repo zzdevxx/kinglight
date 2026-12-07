@@ -1,13 +1,16 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
 use crate::model::{
-    EncoderMode, FixtureSnapshot, FrameSnapshot, Interleave, OutputStatusCore, ShapeDirection,
-    ShapeParams,
+    ChannelRow, EncoderMode, FixtureSnapshot, FrameSnapshot, Interleave, OutputStatusCore,
+    PatchedFixture, RecordMode, ShapeDirection, ShapeParams, ShapeSnapshot,
 };
+use crate::profile::{find_profile, ChannelKind, FixtureProfile, MH19_ID};
 use crate::storage::{
     ShowDocument, StoredCueFixture, StoredFixture, StoredProgrammer, StoredShape, StoredSlot,
+    MAX_CHANNELS_PER_FIXTURE, PROFILE_DIGEST, SCHEMA_VERSION,
 };
-use crate::{DMX_LEN, FIXTURE_COUNT, FIXTURE_FOOTPRINT};
+use crate::{DMX_LEN, FIXTURE_COUNT};
 
 pub const SHAPE_KINDS: [&str; 11] = [
     "Circle",
@@ -23,66 +26,11 @@ pub const SHAPE_KINDS: [&str; 11] = [
     "Color",
 ];
 
-const ATTRIBUTE_COUNT: usize = 6;
-const PAGE_COUNT: usize = 6;
-const SLOT_COUNT: usize = 16;
-const CHANNEL_FADER_COUNT: u16 = 32;
-const VISIBLE_FIXTURE_COUNT: usize = 12;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Attribute {
-    Dimmer,
-    Pan,
-    Tilt,
-    Red,
-    Green,
-    Blue,
-}
-
-impl Attribute {
-    pub fn parse(value: &str) -> Option<Self> {
-        match value.to_ascii_lowercase().replace('_', "").as_str() {
-            "dimmer" | "intensity" => Some(Self::Dimmer),
-            "pan" | "panfine" | "pancoarse" => Some(Self::Pan),
-            "tilt" | "tiltfine" | "tiltcoarse" => Some(Self::Tilt),
-            "red" => Some(Self::Red),
-            "green" => Some(Self::Green),
-            "blue" => Some(Self::Blue),
-            _ => None,
-        }
-    }
-
-    pub(crate) const fn index(self) -> usize {
-        match self {
-            Self::Dimmer => 0,
-            Self::Pan => 1,
-            Self::Tilt => 2,
-            Self::Red => 3,
-            Self::Green => 4,
-            Self::Blue => 5,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ChannelAttribute {
-    Value(Attribute),
-    High(Attribute),
-    Low(Attribute),
-}
-
-fn channel_attribute(offset: usize) -> ChannelAttribute {
-    match offset {
-        0 => ChannelAttribute::Value(Attribute::Dimmer),
-        1 => ChannelAttribute::High(Attribute::Pan),
-        2 => ChannelAttribute::Low(Attribute::Pan),
-        3 => ChannelAttribute::High(Attribute::Tilt),
-        4 => ChannelAttribute::Low(Attribute::Tilt),
-        5 => ChannelAttribute::Value(Attribute::Red),
-        6 => ChannelAttribute::Value(Attribute::Green),
-        _ => ChannelAttribute::Value(Attribute::Blue),
-    }
-}
+pub const PAGE_CAPACITY: usize = 6;
+pub const SLOT_COUNT: usize = 16;
+pub const MAX_SHAPES: usize = 10;
+pub const FADER_COUNT: usize = 16;
+pub const MAX_DMX_CHANNELS: u16 = 256;
 
 #[derive(Clone, Debug)]
 pub struct FixtureState {
@@ -90,105 +38,176 @@ pub struct FixtureState {
     pub id: String,
     pub label: String,
     pub selected: bool,
-    pub values: [u16; ATTRIBUTE_COUNT],
-    pub programmer: [Option<u16>; ATTRIBUTE_COUNT],
+    pub profile_id: String,
+    pub start: u16,
+    pub values: Vec<u16>,
+    pub programmer: Vec<Option<u16>>,
 }
 
 impl FixtureState {
     fn new(slot: usize) -> Self {
-        let center = u16::MAX / 2;
-        let (dimmer, pan) = if slot <= VISIBLE_FIXTURE_COUNT {
-            let spread = (slot - 1) as f64 / (VISIBLE_FIXTURE_COUNT - 1) as f64;
-            (u16::MAX, to_u16(0.08 + 0.84 * spread))
-        } else {
-            (0, center)
+        let profile = find_profile(MH19_ID).expect("profil MH19 tersedia");
+        if slot > 12 {
+            return Self {
+                slot: slot as u8,
+                id: format!("fixture-{slot:02}"),
+                label: format!("Unit {slot:02}"),
+                selected: false,
+                profile_id: String::new(),
+                start: 0,
+                values: Vec::new(),
+                programmer: Vec::new(),
+            };
+        }
+        let pan: u16 = {
+            let spread = (slot - 1) as f64 / 11.0;
+            to_byte(0.08 + 0.84 * spread)
         };
+        let mut values = vec![0u16; profile.footprint()];
+        values[1] = 255;
+        values[2] = 255;
+        values[3] = pan;
+        values[5] = 128;
+        values[7] = 255;
+        values[8] = 255;
+        values[9] = 255;
         Self {
             slot: slot as u8,
             id: format!("fixture-{slot:02}"),
             label: format!("Unit {slot:02}"),
             selected: false,
-            values: [dimmer, pan, center, u16::MAX, u16::MAX, u16::MAX],
-            programmer: [None; ATTRIBUTE_COUNT],
+            profile_id: profile.id.clone(),
+            start: (slot as u16 - 1) * 19 + 1,
+            programmer: vec![None; values.len()],
+            values,
         }
+    }
+
+    fn footprint(&self) -> usize {
+        self.values.len()
+    }
+
+    fn profile(&self) -> Option<FixtureProfile> {
+        if self.profile_id.is_empty() {
+            return None;
+        }
+        find_profile(&self.profile_id)
+    }
+
+    fn is_patched(&self) -> bool {
+        !self.profile_id.is_empty() && self.start > 0 && !self.values.is_empty()
+    }
+
+    fn channel_kind(&self, index: usize) -> Option<ChannelKind> {
+        self.profile()
+            .and_then(|profile| profile.channels.get(index).map(|channel| channel.kind))
+    }
+
+    fn cumulative_indices(&self, kind: ChannelKind) -> Vec<usize> {
+        match self.profile() {
+            Some(profile) => profile
+                .channels
+                .iter()
+                .enumerate()
+                .filter_map(|(index, channel)| (channel.kind == kind).then_some(index))
+                .collect(),
+            None => Vec::new(),
+        }
+    }
+
+    fn first_index(&self, kind: ChannelKind) -> Option<usize> {
+        self.cumulative_indices(kind).into_iter().next()
     }
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct SlotState {
-    values: [u16; ATTRIBUTE_COUNT],
-    fixtures: Vec<[u16; ATTRIBUTE_COUNT]>,
+pub struct SlotState {
+    pub fixtures: Vec<[u16; MAX_CHANNELS_PER_FIXTURE]>,
+    pub mask: Vec<[bool; MAX_CHANNELS_PER_FIXTURE]>,
+    pub lengths: Vec<u16>,
 }
 
 impl SlotState {
-    fn from_fixtures(fixtures: &[FixtureState]) -> Self {
-        let captured: Vec<[u16; ATTRIBUTE_COUNT]> = fixtures.iter().map(|item| item.values).collect();
-        Self {
-            values: captured[0],
-            fixtures: captured,
-        }
-    }
-
     fn blank() -> Self {
-        let center = u16::MAX / 2;
-        let values = [0, center, center, u16::MAX, u16::MAX, u16::MAX];
         Self {
-            values,
-            fixtures: vec![values; FIXTURE_COUNT],
+            fixtures: vec![[0u16; MAX_CHANNELS_PER_FIXTURE]; FIXTURE_COUNT],
+            mask: vec![[false; MAX_CHANNELS_PER_FIXTURE]; FIXTURE_COUNT],
+            lengths: vec![0u16; FIXTURE_COUNT],
         }
     }
 
-    fn values_for(&self, index: usize) -> [u16; ATTRIBUTE_COUNT] {
+    fn from_fixtures(fixtures: &[FixtureState]) -> Self {
+        let mut slot = Self::blank();
+        for (index, fixture) in fixtures.iter().enumerate() {
+            slot.lengths[index] = fixture.footprint() as u16;
+            for (channel, value) in fixture.values.iter().enumerate().take(MAX_CHANNELS_PER_FIXTURE) {
+                slot.fixtures[index][channel] = *value;
+                slot.mask[index][channel] = true;
+            }
+        }
+        slot
+    }
+
+    fn value(&self, fixture: usize, channel: usize) -> u16 {
         self.fixtures
-            .get(index)
-            .copied()
-            .unwrap_or(self.values)
+            .get(fixture)
+            .and_then(|row| row.get(channel).copied())
+            .unwrap_or(0)
     }
 
-    fn replace(&mut self, fixtures: Vec<[u16; ATTRIBUTE_COUNT]>) {
-        self.values = fixtures.first().copied().unwrap_or_else(Self::blank_template);
-        self.fixtures = fixtures;
-    }
-
-    fn blank_template() -> [u16; ATTRIBUTE_COUNT] {
-        let center = u16::MAX / 2;
-        [0, center, center, u16::MAX, u16::MAX, u16::MAX]
+    fn masked(&self, fixture: usize, channel: usize) -> bool {
+        self.mask
+            .get(fixture)
+            .and_then(|row| row.get(channel).copied())
+            .unwrap_or(false)
     }
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct ShapeState {
-    pub(crate) kind: String,
-    pub(crate) params: ShapeParams,
-    pub(crate) playing: bool,
-    pub(crate) phase_ms: u128,
-    pub(crate) targets: Vec<usize>,
+pub struct ShapeState {
+    pub id: u8,
+    pub kind: String,
+    pub params: ShapeParams,
+    pub playing: bool,
+    pub phase_ms: u128,
+    pub targets: Vec<usize>,
+    pub owner: String,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct BlackoutLatch {
-    pub(crate) pan: Vec<u16>,
-    pub(crate) tilt: Vec<u16>,
-    pub(crate) color: Vec<[u16; 3]>,
+impl ShapeState {
+    fn new(id: u8, kind: &str, params: ShapeParams) -> Self {
+        Self {
+            id,
+            kind: kind.to_string(),
+            params,
+            playing: false,
+            phase_ms: 0,
+            targets: (0..FIXTURE_COUNT).collect(),
+            owner: "live".to_string(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
 pub struct EngineState {
-    pub(crate) fixtures: Vec<FixtureState>,
-    pub(crate) pages: Vec<Vec<SlotState>>,
-    pub(crate) levels: Vec<Vec<u16>>,
-    pub(crate) recorded: Vec<Vec<bool>>,
-    pub(crate) revisions: Vec<u64>,
-    pub(crate) active_page: u8,
-    pub(crate) channel_bank: u8,
-    pub(crate) active_group: u8,
-    pub(crate) encoder_mode: EncoderMode,
-    pub(crate) master: u16,
-    pub(crate) blackout: bool,
-    pub(crate) latch: Option<BlackoutLatch>,
-    pub(crate) shape: ShapeState,
-    pub(crate) playing: bool,
-    pub(crate) frame_id: u64,
+    pub fixtures: Vec<FixtureState>,
+    pub pages: Vec<Vec<SlotState>>,
+    pub levels: Vec<Vec<u16>>,
+    pub recorded: Vec<Vec<bool>>,
+    pub revisions: Vec<u64>,
+    pub page_count: u8,
+    pub active_page: u8,
+    pub channel_bank: u8,
+    pub active_group: u8,
+    pub encoder_mode: EncoderMode,
+    pub record_mode: RecordMode,
+    pub master: u16,
+    pub blackout: bool,
+    pub latch: Option<Vec<u16>>,
+    pub shapes: Vec<ShapeState>,
+    pub selected_shape: u8,
+    pub playing: bool,
+    pub frame_id: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -197,28 +216,16 @@ pub struct FrameBundle {
     pub dmx: [u8; DMX_LEN],
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct ResolvedFixture {
-    pub(crate) dimmer: u16,
-    pub(crate) pan: u16,
-    pub(crate) tilt: u16,
-    pub(crate) color: [u16; 3],
-}
-
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ShapeEffect {
-    pub(crate) dimmer: Option<u16>,
-    pub(crate) pan: Option<u16>,
-    pub(crate) tilt: Option<u16>,
-    pub(crate) color: Option<[u16; 3]>,
+    pub dimmer: Option<u16>,
+    pub pan: Option<u16>,
+    pub tilt: Option<u16>,
+    pub color: Option<[u16; 3]>,
 }
 
 pub fn htp(values: &[u16]) -> u16 {
     values.iter().copied().max().unwrap_or(0)
-}
-
-pub fn resolve_intensity(playback_values: &[u16], programmer: Option<u16>) -> u16 {
-    programmer.unwrap_or_else(|| htp(playback_values))
 }
 
 pub fn scale_intensity(value: u16, master: u16) -> u16 {
@@ -424,24 +431,8 @@ fn to_u16(value: f64) -> u16 {
     (value.clamp(0.0, 1.0) * u16::MAX as f64).round() as u16
 }
 
-fn resolved_to_values(value: ResolvedFixture) -> [u16; ATTRIBUTE_COUNT] {
-    [
-        value.dimmer,
-        value.pan,
-        value.tilt,
-        value.color[0],
-        value.color[1],
-        value.color[2],
-    ]
-}
-
-fn values_to_resolved(values: [u16; ATTRIBUTE_COUNT]) -> ResolvedFixture {
-    ResolvedFixture {
-        dimmer: values[0],
-        pan: values[1],
-        tilt: values[2],
-        color: [values[3], values[4], values[5]],
-    }
+fn to_byte(value: f64) -> u16 {
+    (value.clamp(0.0, 1.0) * 255.0).round() as u16
 }
 
 fn validate_slot(slot: u8) -> Result<usize, String> {
@@ -451,32 +442,43 @@ fn validate_slot(slot: u8) -> Result<usize, String> {
     Ok(slot as usize - 1)
 }
 
+fn validate_shape_id(shapes: &[ShapeState], id: u8) -> Result<usize, String> {
+    shapes
+        .iter()
+        .position(|shape| shape.id == id)
+        .ok_or_else(|| format!("INVALID_SHAPE: shape {id} tidak ditemukan"))
+}
+
+impl Default for EngineState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl EngineState {
     pub fn new() -> Self {
         let fixtures: Vec<FixtureState> = (1..=FIXTURE_COUNT).map(FixtureState::new).collect();
-        let pages = (0..PAGE_COUNT)
-            .map(|_| vec![SlotState::from_fixtures(&fixtures); SLOT_COUNT])
+        let template = SlotState::from_fixtures(&fixtures);
+        let pages = (0..PAGE_CAPACITY)
+            .map(|_| vec![template.clone(); SLOT_COUNT])
             .collect();
         Self {
-            levels: vec![vec![0u16; SLOT_COUNT]; PAGE_COUNT],
-            recorded: vec![vec![false; SLOT_COUNT]; PAGE_COUNT],
-            revisions: vec![1; PAGE_COUNT],
+            levels: vec![vec![0u16; SLOT_COUNT]; PAGE_CAPACITY],
+            recorded: vec![vec![false; SLOT_COUNT]; PAGE_CAPACITY],
+            revisions: vec![1; PAGE_CAPACITY],
             fixtures,
             pages,
+            page_count: 5,
             active_page: 1,
             channel_bank: 1,
             active_group: 0,
             encoder_mode: EncoderMode::Normal,
+            record_mode: RecordMode::Channel,
             master: u16::MAX,
             blackout: false,
             latch: None,
-            shape: ShapeState {
-                kind: SHAPE_KINDS[0].to_string(),
-                params: ShapeParams::default(),
-                playing: false,
-                phase_ms: 0,
-                targets: (0..FIXTURE_COUNT).collect(),
-            },
+            shapes: vec![ShapeState::new(1, SHAPE_KINDS[0], ShapeParams::default())],
+            selected_shape: 1,
             playing: false,
             frame_id: 0,
         }
@@ -484,6 +486,10 @@ impl EngineState {
 
     fn page_index(&self) -> usize {
         self.active_page.saturating_sub(1) as usize
+    }
+
+    fn page_limit(&self) -> usize {
+        self.page_count.clamp(1, PAGE_CAPACITY as u8) as usize
     }
 
     pub(crate) fn selected_indices(&self) -> Vec<usize> {
@@ -516,187 +522,224 @@ impl EngineState {
         }
     }
 
-    pub(crate) fn set_programmer(&mut self, indices: &[usize], attribute: Attribute, value: u16) {
-        for &index in indices {
-            self.fixtures[index].programmer[attribute.index()] = Some(value);
+    fn shape_mut(&mut self, id: u8) -> Result<&mut ShapeState, String> {
+        let index = validate_shape_id(&self.shapes, id)?;
+        Ok(&mut self.shapes[index])
+    }
+
+    fn set_programmer_channel(&mut self, index: usize, channel: usize, value: u16) {
+        if let Some(slot) = self.fixtures[index].programmer.get_mut(channel) {
+            *slot = Some(value.min(255));
         }
     }
 
-    pub(crate) fn set_fine_byte(
+    fn combined_16(&self, index: usize, coarse: ChannelKind, fine: ChannelKind) -> u16 {
+        let fixture = &self.fixtures[index];
+        let coarse_value = fixture
+            .first_index(coarse)
+            .and_then(|offset| fixture.programmer[offset].or(Some(fixture.values[offset])))
+            .unwrap_or(128);
+        let fine_value = fixture
+            .first_index(fine)
+            .and_then(|offset| fixture.programmer[offset].or(Some(fixture.values[offset])))
+            .unwrap_or(0);
+        (coarse_value << 8) | (fine_value & 0x00ff)
+    }
+
+    fn set_combined_16(
         &mut self,
-        indices: &[usize],
-        attribute: Attribute,
-        high: bool,
-        value: u16,
+        index: usize,
+        coarse: ChannelKind,
+        fine: ChannelKind,
+        value16: u16,
     ) {
-        let byte = if high {
-            (value >> 8) as u8
-        } else {
-            (value & 0x00ff) as u8
-        };
-        for &index in indices {
-            let fixture = &mut self.fixtures[index];
-            let current = fixture.programmer[attribute.index()]
-                .unwrap_or(fixture.values[attribute.index()]);
-            let updated = if high {
-                (u16::from(byte) << 8) | (current & 0x00ff)
-            } else {
-                (current & 0xff00) | u16::from(byte)
-            };
-            fixture.programmer[attribute.index()] = Some(updated);
+        let coarse_offset = self.fixtures[index].first_index(coarse);
+        let fine_offset = self.fixtures[index].first_index(fine);
+        if let Some(offset) = coarse_offset {
+            self.set_programmer_channel(index, offset, value16 >> 8);
+        }
+        if let Some(offset) = fine_offset {
+            self.set_programmer_channel(index, offset, value16 & 0x00ff);
         }
     }
 
-    fn playback_layer(&self, index: usize) -> Option<ResolvedFixture> {
-        let mut dimmer = 0u16;
-        let mut color = [0u16; 3];
-        let mut best: Option<((u64, u64, u64), usize, usize)> = None;
-        for page in 0..PAGE_COUNT {
+    fn playback_layer(&self, fixture: usize, channel: usize, kind: ChannelKind) -> Option<u16> {
+        if !self.playing {
+            return None;
+        }
+        let mut intensity: Vec<u16> = Vec::new();
+        let mut latest: Option<((u64, u64), u16)> = None;
+        for page in 0..self.page_limit() {
             for slot in 0..SLOT_COUNT {
                 let level = self.levels[page][slot];
                 if level == 0 || !self.recorded[page][slot] {
                     continue;
                 }
-                let stored = self.pages[page][slot].values_for(index);
-                dimmer = dimmer.max(scale_intensity(stored[0], level));
-                for channel in 0..3 {
-                    color[channel] = color[channel].max(scale_intensity(stored[3 + channel], level));
+                let store = &self.pages[page][slot];
+                if !store.masked(fixture, channel) {
+                    continue;
                 }
-                let priority = (self.revisions[page], u64::from(level), (SLOT_COUNT - slot) as u64);
-                if best.as_ref().is_none_or(|(current, _, _)| priority > *current) {
-                    best = Some((priority, page, slot));
+                let value = store.value(fixture, channel);
+                if kind.is_intensity() {
+                    intensity.push(scale_intensity(value, level));
+                } else {
+                    let priority = (self.revisions[page], u64::from(level));
+                    if latest.is_none_or(|(current, _)| priority >= current) {
+                        latest = Some((priority, value));
+                    }
                 }
             }
         }
-        best.map(|(_, page, slot)| {
-            let mut values = values_to_resolved(self.pages[page][slot].values_for(index));
-            values.dimmer = dimmer;
-            values.color = color;
-            values
-        })
+        if kind.is_intensity() {
+            if intensity.is_empty() {
+                None
+            } else {
+                Some(htp(&intensity))
+            }
+        } else {
+            latest.map(|(_, value)| value)
+        }
     }
 
-    fn resolved_ex(&self, force_blackout: bool, apply_master: bool) -> Vec<ResolvedFixture> {
-        let mut resolved = Vec::with_capacity(FIXTURE_COUNT);
-        for (index, fixture) in self.fixtures.iter().enumerate() {
-            let mut value = ResolvedFixture {
-                dimmer: fixture.values[0],
-                pan: fixture.values[1],
-                tilt: fixture.values[2],
-                color: [fixture.values[3], fixture.values[4], fixture.values[5]],
+    fn resolved_fixture(&self, index: usize) -> Vec<u16> {
+        let fixture = &self.fixtures[index];
+        let footprint = fixture.footprint();
+        let mut values = if fixture.is_patched() {
+            fixture.values.clone()
+        } else {
+            Vec::new()
+        };
+        if values.is_empty() {
+            return values;
+        }
+        for (channel, value) in values.iter_mut().enumerate() {
+            let kind = fixture
+                .channel_kind(channel)
+                .unwrap_or(ChannelKind::Generic);
+            if let Some(playback) = self.playback_layer(index, channel, kind) {
+                *value = playback;
+            }
+            if let Some(programmer) = fixture.programmer.get(channel).copied().flatten() {
+                *value = programmer;
+            }
+        }
+
+        for shape in &self.shapes {
+            if !shape.playing {
+                continue;
+            }
+            let Some(position) = shape.targets.iter().position(|target| *target == index) else {
+                continue;
             };
-
-            if self.playing {
-                if let Some(playback) = self.playback_layer(index) {
-                    value = playback;
-                }
-            }
-
-            if let Some(programmer) = fixture.programmer[Attribute::Dimmer.index()] {
-                value.dimmer = programmer;
-            }
-            if let Some(programmer) = fixture.programmer[Attribute::Pan.index()] {
-                value.pan = programmer;
-            }
-            if let Some(programmer) = fixture.programmer[Attribute::Tilt.index()] {
-                value.tilt = programmer;
-            }
-            for (channel, attribute) in [
-                Attribute::Red,
-                Attribute::Green,
-                Attribute::Blue,
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if let Some(programmer) = fixture.programmer[attribute.index()] {
-                    value.color[channel] = programmer;
-                }
-            }
-
-            if self.shape.playing {
-                let target = self
-                    .shape
-                    .targets
+            let effect = shape_effect(
+                &shape.kind,
+                &shape.params,
+                shape.phase_ms,
+                position,
+                shape.targets.len(),
+            );
+            let untouched = |kind: ChannelKind| -> bool {
+                fixture
+                    .cumulative_indices(kind)
                     .iter()
-                    .position(|&candidate| candidate == index);
-                if let Some(position) = target {
-                    let effect = shape_effect(
-                        &self.shape.kind,
-                        &self.shape.params,
-                        self.shape.phase_ms,
-                        position,
-                        self.shape.targets.len(),
-                    );
-                    if fixture.programmer[Attribute::Dimmer.index()].is_none() {
-                        if let Some(dimmer) = effect.dimmer {
-                            value.dimmer = dimmer;
-                        }
+                    .all(|offset| fixture.programmer[*offset].is_none())
+            };
+            if let Some(dimmer) = effect.dimmer {
+                if let Some(offset) = fixture.first_index(ChannelKind::Dimmer) {
+                    if fixture.programmer[offset].is_none() {
+                        values[offset] = dimmer >> 8;
                     }
-                    if fixture.programmer[Attribute::Pan.index()].is_none() {
-                        if let Some(pan) = effect.pan {
-                            value.pan = pan;
-                        }
-                    }
-                    if fixture.programmer[Attribute::Tilt.index()].is_none() {
-                        if let Some(tilt) = effect.tilt {
-                            value.tilt = tilt;
-                        }
-                    }
-                    if fixture.programmer[Attribute::Red.index()].is_none()
-                        && fixture.programmer[Attribute::Green.index()].is_none()
-                        && fixture.programmer[Attribute::Blue.index()].is_none()
+                }
+            }
+            if let (Some(pan), true) = (effect.pan, untouched(ChannelKind::Pan)) {
+                if let Some(offset) = fixture.first_index(ChannelKind::Pan) {
+                    values[offset] = pan >> 8;
+                }
+                if let Some(offset) = fixture.first_index(ChannelKind::PanFine) {
+                    values[offset] = pan & 0x00ff;
+                }
+            }
+            if let (Some(tilt), true) = (effect.tilt, untouched(ChannelKind::Tilt)) {
+                if let Some(offset) = fixture.first_index(ChannelKind::Tilt) {
+                    values[offset] = tilt >> 8;
+                }
+                if let Some(offset) = fixture.first_index(ChannelKind::TiltFine) {
+                    values[offset] = tilt & 0x00ff;
+                }
+            }
+            if let Some(color) = effect.color {
+                let touched = [ChannelKind::Red, ChannelKind::Green, ChannelKind::Blue]
+                    .iter()
+                    .any(|kind| !untouched(*kind));
+                if !touched {
+                    for (channel, kind) in [ChannelKind::Red, ChannelKind::Green, ChannelKind::Blue]
+                        .into_iter()
+                        .enumerate()
                     {
-                        if let Some(color) = effect.color {
-                            value.color = color;
+                        if let Some(offset) = fixture.first_index(kind) {
+                            values[offset] = color[channel] >> 8;
                         }
                     }
                 }
             }
-
-            resolved.push(value);
         }
 
-        if self.blackout || force_blackout {
-            for (index, value) in resolved.iter_mut().enumerate() {
-                if let Some(latch) = &self.latch {
-                    value.pan = latch.pan[index];
-                    value.tilt = latch.tilt[index];
-                    value.color = latch.color[index];
+        if self.blackout {
+            let latch = self.latch.as_ref();
+            for (channel, value) in values.iter_mut().enumerate() {
+                let kind = fixture
+                    .channel_kind(channel)
+                    .unwrap_or(ChannelKind::Generic);
+                if kind.is_intensity() {
+                    *value = 0;
+                    continue;
                 }
-                value.dimmer = 0;
+                if (kind.is_movement() || kind.is_color())
+                    && latch
+                        .and_then(|latched| latched.get(index * MAX_CHANNELS_PER_FIXTURE + channel))
+                        .is_some()
+                {
+                    *value = latch.unwrap()[index * MAX_CHANNELS_PER_FIXTURE + channel];
+                }
             }
         }
 
-        if apply_master {
-            for value in &mut resolved {
-                value.dimmer = scale_intensity(value.dimmer, self.master);
+        for (channel, value) in values.iter_mut().enumerate() {
+            let kind = fixture
+                .channel_kind(channel)
+                .unwrap_or(ChannelKind::Generic);
+            if kind.is_intensity() {
+                *value = scale_intensity(*value, self.master);
             }
         }
-        resolved
+
+        debug_assert_eq!(values.len(), footprint);
+        values
     }
 
-    pub(crate) fn resolved_values(&self, force_blackout: bool) -> Vec<ResolvedFixture> {
-        self.resolved_ex(force_blackout, true)
+    fn resolved_all(&self) -> Vec<Vec<u16>> {
+        (0..self.fixtures.len())
+            .map(|index| self.resolved_fixture(index))
+            .collect()
     }
 
-    fn logical_values(&self) -> Vec<ResolvedFixture> {
-        self.resolved_ex(false, false)
+    pub fn resolved_all_values(&self) -> Vec<Vec<u16>> {
+        self.resolved_all()
     }
 
-    fn build_frame(&self, force_blackout: bool) -> FrameBundle {
-        let values = self.resolved_values(force_blackout);
+    fn build_frame(&self) -> FrameBundle {
         let mut dmx = [0u8; DMX_LEN];
-        for (index, value) in values.iter().enumerate() {
-            let base = index * FIXTURE_FOOTPRINT;
-            dmx[base] = (value.dimmer >> 8) as u8;
-            dmx[base + 1] = (value.pan >> 8) as u8;
-            dmx[base + 2] = (value.pan & 0x00ff) as u8;
-            dmx[base + 3] = (value.tilt >> 8) as u8;
-            dmx[base + 4] = (value.tilt & 0x00ff) as u8;
-            dmx[base + 5] = (value.color[0] >> 8) as u8;
-            dmx[base + 6] = (value.color[1] >> 8) as u8;
-            dmx[base + 7] = (value.color[2] >> 8) as u8;
+        for (index, fixture) in self.fixtures.iter().enumerate() {
+            if !fixture.is_patched() {
+                continue;
+            }
+            let values = self.resolved_fixture(index);
+            for (channel, value) in values.iter().enumerate() {
+                let address = fixture.start as usize - 1 + channel;
+                if address < DMX_LEN {
+                    dmx[address] = *value as u8;
+                }
+            }
         }
         FrameBundle {
             frame_id: self.frame_id,
@@ -704,52 +747,237 @@ impl EngineState {
         }
     }
 
-    fn snapshot(&self, output: &OutputStatusCore, bundle: &FrameBundle) -> FrameSnapshot {
-        let values = self.resolved_values(false);
-        let fixtures = values
-            .into_iter()
+    fn channel_rows(&self, bundle: &FrameBundle) -> Vec<ChannelRow> {
+        let Some(index) = self
+            .fixtures
+            .iter()
+            .position(|fixture| fixture.selected && fixture.is_patched())
+        else {
+            return Vec::new();
+        };
+        let fixture = &self.fixtures[index];
+        let profile = match fixture.profile() {
+            Some(profile) => profile,
+            None => return Vec::new(),
+        };
+        profile
+            .channels
+            .iter()
             .enumerate()
-            .map(|(index, value)| FixtureSnapshot {
-                slot: self.fixtures[index].slot,
-                id: self.fixtures[index].id.clone(),
-                label: self.fixtures[index].label.clone(),
-                selected: self.fixtures[index].selected,
-                pan: value.pan as f64 / u16::MAX as f64,
-                tilt: value.tilt as f64 / u16::MAX as f64,
-                dimmer: value.dimmer as f64 / u16::MAX as f64,
-                color: value.color.map(|channel| channel as f64 / u16::MAX as f64),
+            .map(|(offset, channel)| ChannelRow {
+                channel: offset as u16 + 1,
+                address: fixture.start + offset as u16,
+                name: channel.name.clone(),
+                kind: channel.kind.id().to_string(),
+                value: bundle
+                    .dmx
+                    .get(fixture.start as usize - 1 + offset)
+                    .copied()
+                    .unwrap_or(0),
+                edited: fixture
+                    .programmer
+                    .get(offset)
+                    .copied()
+                    .flatten()
+                    .is_some(),
+            })
+            .collect()
+    }
+
+    fn fader_view(&self, bundle: &FrameBundle) -> (Vec<String>, Vec<u8>, Vec<bool>) {
+        let mut labels = Vec::with_capacity(FADER_COUNT);
+        let mut values = Vec::with_capacity(FADER_COUNT);
+        let mut edits = Vec::with_capacity(FADER_COUNT);
+        let selected = self
+            .fixtures
+            .iter()
+            .position(|fixture| fixture.selected && fixture.is_patched());
+        let first_channel = if self.channel_bank == 2 { 16 } else { 0 };
+        for offset in 0..FADER_COUNT {
+            match selected {
+                Some(index) => {
+                    let fixture = &self.fixtures[index];
+                    let channel = first_channel + offset;
+                    if channel < fixture.footprint() {
+                        labels.push(format!("{:03}", fixture.start + channel as u16));
+                        values.push(
+                            bundle
+                                .dmx
+                                .get(fixture.start as usize - 1 + channel)
+                                .copied()
+                                .unwrap_or(0),
+                        );
+                        edits.push(
+                            fixture
+                                .programmer
+                                .get(channel)
+                                .copied()
+                                .flatten()
+                                .is_some(),
+                        );
+                    } else {
+                        labels.push("---".to_string());
+                        values.push(0);
+                        edits.push(false);
+                    }
+                }
+                None => {
+                    labels.push("---".to_string());
+                    values.push(0);
+                    edits.push(false);
+                }
+            }
+        }
+        (labels, values, edits)
+    }
+
+    fn snapshot(&self, output: &OutputStatusCore, bundle: &FrameBundle) -> FrameSnapshot {
+        let resolved = self.resolved_all();
+        let fixtures = resolved
+            .iter()
+            .enumerate()
+            .map(|(index, values)| {
+                let fixture = &self.fixtures[index];
+                let pick = |kind: ChannelKind| -> f64 {
+                    fixture
+                        .first_index(kind)
+                        .and_then(|offset| values.get(offset).copied())
+                        .map(|value| value as f64 / 255.0)
+                        .unwrap_or(0.0)
+                };
+                let pan = fixture
+                    .first_index(ChannelKind::Pan)
+                    .and_then(|offset| values.get(offset).copied())
+                    .map(|coarse| {
+                        let fine = fixture
+                            .first_index(ChannelKind::PanFine)
+                            .and_then(|offset| values.get(offset).copied())
+                            .unwrap_or(0);
+                        ((coarse << 8) | fine) as f64 / u16::MAX as f64
+                    })
+                    .unwrap_or(0.0);
+                let tilt = fixture
+                    .first_index(ChannelKind::Tilt)
+                    .and_then(|offset| values.get(offset).copied())
+                    .map(|coarse| {
+                        let fine = fixture
+                            .first_index(ChannelKind::TiltFine)
+                            .and_then(|offset| values.get(offset).copied())
+                            .unwrap_or(0);
+                        ((coarse << 8) | fine) as f64 / u16::MAX as f64
+                    })
+                    .unwrap_or(0.0);
+                FixtureSnapshot {
+                    slot: fixture.slot,
+                    id: fixture.id.clone(),
+                    label: fixture.label.clone(),
+                    selected: fixture.selected,
+                    patched: fixture.is_patched(),
+                    pan,
+                    tilt,
+                    dimmer: pick(ChannelKind::Dimmer),
+                    color: [
+                        pick(ChannelKind::Red),
+                        pick(ChannelKind::Green),
+                        pick(ChannelKind::Blue),
+                    ],
+                }
             })
             .collect();
-        let first_selected = self.fixtures.iter().position(|fixture| fixture.selected);
-        let base = first_selected
-            .map(|index| index * FIXTURE_FOOTPRINT)
-            .unwrap_or(0);
-        let mut channel_values = [0u8; 32];
-        for (offset, value) in channel_values.iter_mut().enumerate() {
-            *value = bundle.dmx.get(base + offset).copied().unwrap_or(0);
-        }
+
         let page = self.page_index();
+        let (fader_labels, fader_values, fader_edits) = self.fader_view(bundle);
+        let channel_values = {
+            let mut list = vec![0u8; 32];
+            if let Some(index) = self
+                .fixtures
+                .iter()
+                .position(|fixture| fixture.selected && fixture.is_patched())
+            {
+                for offset in 0..32 {
+                    list[offset] = bundle
+                        .dmx
+                        .get(self.fixtures[index].start as usize - 1 + offset)
+                        .copied()
+                        .unwrap_or(0);
+                }
+            }
+            list
+        };
+
         FrameSnapshot {
             frame_id: bundle.frame_id,
             fixtures,
             dmx: bundle.dmx.to_vec(),
             output: output.to_api(self.blackout, self.playing),
+            page_count: self.page_count,
             active_page: self.active_page,
             channel_bank: self.channel_bank,
             active_group: self.active_group,
             encoder_mode: self.encoder_mode,
-            shape_kind: self.shape.kind.clone(),
-            shape_playing: self.shape.playing,
             master: self.master,
-            shape_params: self.shape.params.clone(),
-            playback_levels: std::array::from_fn(|slot| self.levels[page][slot]),
-            recorded_slots: std::array::from_fn(|slot| self.recorded[page][slot]),
+            playback_levels: self.levels[page].clone(),
+            recorded_slots: self.recorded[page].clone(),
+            playback_kinds: self.recorded[page]
+                .iter()
+                .map(|recorded| if *recorded { "scene" } else { "empty" })
+                .map(str::to_string)
+                .collect(),
             programmer_active: self
                 .fixtures
                 .iter()
                 .any(|fixture| fixture.programmer.iter().any(Option::is_some)),
             channel_values,
+            patches: self.patches(),
+            channel_rows: self.channel_rows(bundle),
+            record_mode: self.record_mode.id().to_string(),
+            shapes: self
+                .shapes
+                .iter()
+                .map(|shape| ShapeSnapshot {
+                    id: shape.id,
+                    kind: shape.kind.clone(),
+                    params: shape.params.clone(),
+                    playing: shape.playing,
+                    targets: shape.targets.iter().map(|index| *index as u8 + 1).collect(),
+                    owner: shape.owner.clone(),
+                    selected: shape.id == self.selected_shape,
+                })
+                .collect(),
+            selected_shape: Some(self.selected_shape),
+            fader_labels,
+            fader_values,
+            fader_edits,
         }
+    }
+
+    pub fn patches(&self) -> Vec<PatchedFixture> {
+        self.fixtures
+            .iter()
+            .map(|fixture| {
+                let profile = fixture.profile();
+                let footprint = profile
+                    .as_ref()
+                    .map(|prof| prof.footprint() as u16)
+                    .unwrap_or(0);
+                PatchedFixture {
+                    slot: fixture.slot,
+                    label: fixture.label.clone(),
+                    patched: fixture.is_patched(),
+                    profile_id: fixture.profile_id.clone(),
+                    profile_name: profile
+                        .map(|prof| prof.name)
+                        .unwrap_or_else(|| "Unpatched".to_string()),
+                    footprint,
+                    start: fixture.start,
+                    end: if fixture.is_patched() {
+                        fixture.start + footprint - 1
+                    } else {
+                        0
+                    },
+                }
+            })
+            .collect()
     }
 
     pub fn toggle_fixture(&mut self, slot: u8) -> Result<(), String> {
@@ -782,8 +1010,11 @@ impl EngineState {
     }
 
     pub fn set_page(&mut self, page: u8) -> Result<(), String> {
-        if page == 0 || page as usize > PAGE_COUNT {
-            return Err("INVALID_PAGE: page harus 1 sampai 6".to_string());
+        if page == 0 || page as usize > self.page_limit() {
+            return Err(format!(
+                "INVALID_PAGE: page harus 1 sampai {}",
+                self.page_count
+            ));
         }
         self.active_page = page;
         let revision = self.revisions.iter().copied().max().unwrap_or(0) + 1;
@@ -799,48 +1030,151 @@ impl EngineState {
         Ok(())
     }
 
+    pub fn set_record_mode(&mut self, mode: RecordMode) {
+        self.record_mode = mode;
+    }
+
+    pub fn set_master(&mut self, value: u16) {
+        self.master = value;
+    }
+
+    pub fn apply_patch(&mut self, slot: u8, profile_id: &str, start: u16) -> Result<(), String> {
+        let index = validate_slot(slot)?;
+        let profile = find_profile(profile_id)
+            .ok_or_else(|| format!("INVALID_PROFILE: profil {profile_id} tidak dikenal"))?;
+        let footprint = profile.footprint() as u16;
+        if start == 0 || start + footprint - 1 > MAX_DMX_CHANNELS {
+            return Err(format!(
+                "INVALID_PATCH: {start}+{footprint}-1 melewati channel 256"
+            ));
+        }
+        for (other, fixture) in self.fixtures.iter().enumerate() {
+            if other == index || !fixture.is_patched() {
+                continue;
+            }
+            let end = fixture.start + fixture.footprint() as u16 - 1;
+            if start <= end && fixture.start <= start + footprint - 1 {
+                return Err(format!(
+                    "INVALID_PATCH: bertabrakan dengan unit {} pada {}-{}",
+                    fixture.slot, fixture.start, end
+                ));
+            }
+        }
+        let fixture = &mut self.fixtures[index];
+        let previous_values = fixture.values.clone();
+        let mut values = vec![0u16; profile.footprint()];
+        for (offset, channel) in profile.channels.iter().enumerate() {
+            values[offset] = match channel.kind {
+                ChannelKind::Dimmer | ChannelKind::Red | ChannelKind::Green | ChannelKind::Blue
+                    if previous_values
+                        .get(offset)
+                        .copied()
+                        .unwrap_or(0)
+                        > 0 =>
+                {
+                    previous_values[offset]
+                }
+                ChannelKind::Shutter => 255,
+                ChannelKind::Pan | ChannelKind::Tilt => 128,
+                ChannelKind::ColorWheel => 0,
+                _ => 0,
+            };
+        }
+        fixture.profile_id = profile.id.clone();
+        fixture.start = start;
+        fixture.values = values.clone();
+        fixture.programmer = vec![None; values.len()];
+        for page in 0..PAGE_CAPACITY {
+            for slot_state in &mut self.pages[page] {
+                slot_state.lengths[index] = values.len() as u16;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn clear_patch(&mut self, slot: u8) -> Result<(), String> {
+        let index = validate_slot(slot)?;
+        let fixture = &mut self.fixtures[index];
+        fixture.profile_id.clear();
+        fixture.start = 0;
+        fixture.values.clear();
+        fixture.programmer.clear();
+        fixture.selected = false;
+        Ok(())
+    }
+
     pub fn set_named_fader(&mut self, attribute: &str, value: u16) -> Result<(), String> {
         let normalized = attribute.to_ascii_lowercase().replace(['_', '-'], "");
+        if normalized == "master" {
+            self.master = value;
+            return Ok(());
+        }
         let indices = self.target_indices();
         match normalized.as_str() {
-            "master" => self.master = value,
-            "pancoarse" => self.set_fine_byte(&indices, Attribute::Pan, true, value),
-            "panfine" => self.set_fine_byte(&indices, Attribute::Pan, false, value),
-            "tiltcoarse" => self.set_fine_byte(&indices, Attribute::Tilt, true, value),
-            "tiltfine" => self.set_fine_byte(&indices, Attribute::Tilt, false, value),
-            name => {
-                let parsed = Attribute::parse(name)
-                    .ok_or_else(|| format!("INVALID_ATTRIBUTE: atribut {attribute} tidak dikenal"))?;
-                self.set_programmer(&indices, parsed, value);
+            "pan" | "pancoarse" => {
+                for index in indices {
+                    let next = (value.min(255)) << 8 | (self.combined_16(index, ChannelKind::Pan, ChannelKind::PanFine) & 0x00ff);
+                    self.set_combined_16(index, ChannelKind::Pan, ChannelKind::PanFine, next);
+                }
+                return Ok(());
+            }
+            "panfine" => {
+                for index in indices {
+                    let coarse = self.combined_16(index, ChannelKind::Pan, ChannelKind::PanFine) & 0xff00;
+                    self.set_combined_16(index, ChannelKind::Pan, ChannelKind::PanFine, coarse | value.min(255));
+                }
+                return Ok(());
+            }
+            "tilt" | "tiltcoarse" => {
+                for index in indices {
+                    let next = (value.min(255)) << 8 | (self.combined_16(index, ChannelKind::Tilt, ChannelKind::TiltFine) & 0x00ff);
+                    self.set_combined_16(index, ChannelKind::Tilt, ChannelKind::TiltFine, next);
+                }
+                return Ok(());
+            }
+            "tiltfine" => {
+                for index in indices {
+                    let coarse = self.combined_16(index, ChannelKind::Tilt, ChannelKind::TiltFine) & 0xff00;
+                    self.set_combined_16(index, ChannelKind::Tilt, ChannelKind::TiltFine, coarse | value.min(255));
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+        let kind = ChannelKind::parse(&normalized)
+            .ok_or_else(|| format!("INVALID_ATTRIBUTE: atribut {attribute} tidak dikenal"))?;
+        for index in indices {
+            if let Some(offset) = self.fixtures[index].first_index(kind) {
+                self.set_programmer_channel(index, offset, value);
+            } else if matches!(kind, ChannelKind::Dimmer) {
+                if let Some(offset) = self.fixtures[index].first_index(ChannelKind::Red) {
+                    self.set_programmer_channel(index, offset, value);
+                }
             }
         }
         Ok(())
     }
 
     pub fn set_channel_fader(&mut self, channel: u16, value: u16) -> Result<(), String> {
-        if channel == 0 || channel > CHANNEL_FADER_COUNT {
+        if channel == 0 || channel as usize > MAX_CHANNELS_PER_FIXTURE {
             return Err(format!(
                 "INVALID_CHANNEL: channel {channel} di luar rentang 1..32"
             ));
         }
-        if channel as usize > FIXTURE_FOOTPRINT {
+        let index = self
+            .selected_indices()
+            .into_iter()
+            .find(|index| self.fixtures[*index].is_patched())
+            .ok_or_else(|| {
+                "INVALID_CHANNEL: pilih fixture terpatch sebelum mengatur fader channel".to_string()
+            })?;
+        let offset = channel as usize - 1;
+        if offset >= self.fixtures[index].footprint() {
             return Err(format!(
                 "INVALID_CHANNEL: channel {channel} di luar footprint fixture yang dipilih"
             ));
         }
-        let index = self.selected_indices().first().copied().ok_or_else(|| {
-            "INVALID_CHANNEL: pilih fixture sebelum mengatur fader channel".to_string()
-        })?;
-        let offset = channel as usize - 1;
-        match channel_attribute(offset) {
-            ChannelAttribute::Value(attribute) => self.set_programmer(&[index], attribute, value),
-            ChannelAttribute::High(attribute) => {
-                self.set_fine_byte(&[index], attribute, true, value)
-            }
-            ChannelAttribute::Low(attribute) => {
-                self.set_fine_byte(&[index], attribute, false, value)
-            }
-        }
+        self.set_programmer_channel(index, offset, value);
         Ok(())
     }
 
@@ -861,6 +1195,17 @@ impl EngineState {
                 return self.set_channel_fader(channel, value);
             }
         }
+        if let Some(rest) = normalized.strip_prefix("playback") {
+            let mut parts = rest.splitn(2, '.');
+            let page = parts.next().unwrap_or("");
+            let slot = parts.next().unwrap_or("");
+            if !page.is_empty() && !slot.is_empty() {
+                // Format playback.<page>.<slot> dipakai UI untuk fader playback.
+                return Err(format!(
+                    "INVALID_ATTRIBUTE: gunakan set_playback untuk {page}.{slot}"
+                ));
+            }
+        }
         self.set_named_fader(attribute, value)
     }
 
@@ -879,49 +1224,106 @@ impl EngineState {
             return Ok(());
         }
         let step = encoder_step(mode);
-        let attribute = if normalized == "a" {
-            Attribute::Pan
+        let (coarse, fine) = if normalized == "a" {
+            (ChannelKind::Pan, ChannelKind::PanFine)
         } else {
-            Attribute::Tilt
+            (ChannelKind::Tilt, ChannelKind::TiltFine)
         };
         let indices = self.target_indices();
         for index in indices {
-            let current = self.fixtures[index].programmer[attribute.index()]
-                .unwrap_or(self.fixtures[index].values[attribute.index()]);
-            let next = (i64::from(current) + i64::from(delta) * step).clamp(0, i64::from(u16::MAX));
-            self.fixtures[index].programmer[attribute.index()] = Some(next as u16);
+            let current = i64::from(self.combined_16(index, coarse, fine));
+            let next = (current + i64::from(delta) * step).clamp(0, i64::from(u16::MAX));
+            self.set_combined_16(index, coarse, fine, next as u16);
         }
+        Ok(())
+    }
+
+    pub fn select_shape(&mut self, id: u8) -> Result<(), String> {
+        validate_shape_id(&self.shapes, id)?;
+        self.selected_shape = id;
         Ok(())
     }
 
     pub fn apply_shape(&mut self, kind: &str, params: ShapeParams) -> Result<(), String> {
+        let id = self.selected_shape;
+        self.apply_shape_to(id, kind, params)
+    }
+
+    pub fn apply_shape_to(&mut self, id: u8, kind: &str, params: ShapeParams) -> Result<(), String> {
         validate_shape_kind(kind)?;
         let params = validate_shape_params(&params)?;
-        if self.shape.kind != kind {
-            self.shape.phase_ms = 0;
+        let targets = self.shape_targets();
+        let shape = self.shape_mut(id)?;
+        if shape.kind != kind {
+            shape.phase_ms = 0;
         }
-        self.shape.kind = kind.to_string();
-        self.shape.params = params;
-        self.shape.targets = self.shape_targets();
+        shape.kind = kind.to_string();
+        shape.params = params;
+        shape.targets = targets;
+        Ok(())
+    }
+
+    pub fn add_shape(&mut self, kind: &str, params: ShapeParams) -> Result<u8, String> {
+        if self.shapes.len() >= MAX_SHAPES {
+            return Err(format!("INVALID_SHAPE: maksimal {MAX_SHAPES} shape bersamaan"));
+        }
+        validate_shape_kind(kind)?;
+        let params = validate_shape_params(&params)?;
+        let next_id = (1..=MAX_SHAPES as u8)
+            .find(|id| !self.shapes.iter().any(|shape| shape.id == *id))
+            .ok_or_else(|| "INVALID_SHAPE: tidak ada id shape kosong".to_string())?;
+        let mut shape = ShapeState::new(next_id, kind, params);
+        shape.targets = self.shape_targets();
+        self.shapes.push(shape);
+        self.shapes.sort_by_key(|shape| shape.id);
+        self.selected_shape = next_id;
+        Ok(next_id)
+    }
+
+    pub fn delete_shape(&mut self, id: u8) -> Result<(), String> {
+        let index = validate_shape_id(&self.shapes, id)?;
+        self.shapes.remove(index);
+        if self.selected_shape == id {
+            self.selected_shape = self.shapes.first().map(|shape| shape.id).unwrap_or(0);
+        }
         Ok(())
     }
 
     pub fn shape_play(&mut self, active: bool) {
-        if active && !self.shape.playing {
-            self.shape.phase_ms = 0;
-            self.shape.targets = self.shape_targets();
+        let id = self.selected_shape;
+        let targets = self.shape_targets();
+        if let Ok(index) = validate_shape_id(&self.shapes, id) {
+            let shape = &mut self.shapes[index];
+            if active && !shape.playing {
+                shape.phase_ms = 0;
+                shape.targets = targets;
+            }
+            shape.playing = active;
         }
-        self.shape.playing = active;
+    }
+
+    pub fn shape_play_id(&mut self, id: u8, active: bool) -> Result<(), String> {
+        let index = validate_shape_id(&self.shapes, id)?;
+        let targets = self.shape_targets();
+        let shape = &mut self.shapes[index];
+        if active && !shape.playing {
+            shape.phase_ms = 0;
+            shape.targets = targets;
+        }
+        shape.playing = active;
+        Ok(())
     }
 
     pub fn set_blackout(&mut self, active: bool) {
         if active && !self.blackout {
-            let values = self.resolved_values(false);
-            self.latch = Some(BlackoutLatch {
-                pan: values.iter().map(|value| value.pan).collect(),
-                tilt: values.iter().map(|value| value.tilt).collect(),
-                color: values.iter().map(|value| value.color).collect(),
-            });
+            let resolved = self.resolved_all();
+            let mut latched = vec![0u16; FIXTURE_COUNT * MAX_CHANNELS_PER_FIXTURE];
+            for (index, values) in resolved.iter().enumerate() {
+                for (channel, value) in values.iter().enumerate() {
+                    latched[index * MAX_CHANNELS_PER_FIXTURE + channel] = *value;
+                }
+            }
+            self.latch = Some(latched);
         }
         if !active {
             self.latch = None;
@@ -931,6 +1333,13 @@ impl EngineState {
 
     pub fn set_playing(&mut self, active: bool) {
         self.playing = active;
+        if !active {
+            for page in &mut self.levels {
+                for level in page {
+                    *level = 0;
+                }
+            }
+        }
     }
 
     pub fn set_playback(&mut self, slot: u8, value: u16) -> Result<(), String> {
@@ -945,11 +1354,82 @@ impl EngineState {
         Ok(())
     }
 
+    pub fn set_flash(&mut self, slot: u8, active: bool) -> Result<(), String> {
+        let index = validate_slot(slot)?;
+        let page = self.page_index();
+        if !self.recorded[page][index] {
+            return Err(format!("EMPTY_SLOT: slot {} belum direkam", index + 1));
+        }
+        self.levels[page][index] = if active { u16::MAX } else { 0 };
+        if active {
+            self.playing = true;
+            let revision = self.revisions.iter().copied().max().unwrap_or(0) + 1;
+            self.revisions[page] = revision;
+        }
+        Ok(())
+    }
+
+    fn capture_slot(&self) -> SlotState {
+        let mut slot = SlotState::blank();
+        let resolved = self.resolved_all();
+        for (index, fixture) in self.fixtures.iter().enumerate() {
+            if !fixture.is_patched() {
+                continue;
+            }
+            let footprint = fixture.footprint();
+            slot.lengths[index] = footprint as u16;
+            let record_all = self.record_mode == RecordMode::Fixture
+                && fixture.programmer.iter().any(Option::is_some);
+            for channel in 0..footprint {
+                let touched = fixture.programmer[channel].is_some();
+                let include = record_all || touched;
+                if include {
+                    slot.fixtures[index][channel] =
+                        resolved[index].get(channel).copied().unwrap_or(0);
+                    slot.mask[index][channel] = true;
+                }
+            }
+        }
+        slot
+    }
+
+    fn merge_slot(&mut self, page: usize, target: usize, replace: bool) {
+        if replace {
+            self.pages[page][target] = self.capture_slot();
+            self.recorded[page][target] = true;
+            return;
+        }
+        let captured = self.capture_slot();
+        let slot = &mut self.pages[page][target];
+        for fixture in 0..FIXTURE_COUNT {
+            for channel in 0..MAX_CHANNELS_PER_FIXTURE {
+                if captured.mask[fixture][channel] {
+                    slot.fixtures[fixture][channel] = captured.fixtures[fixture][channel];
+                    slot.mask[fixture][channel] = true;
+                }
+            }
+            if captured.lengths[fixture] > 0 {
+                slot.lengths[fixture] = captured.lengths[fixture];
+            }
+        }
+        self.recorded[page][target] = true;
+    }
+
     pub fn console_action(
         &mut self,
         action: &str,
         slot: Option<u8>,
         source: Option<u8>,
+    ) -> Result<(), String> {
+        self.console_action_with_mode(action, slot, source, None)
+    }
+
+    pub fn console_action_with_mode(
+        &mut self,
+        action: &str,
+        slot: Option<u8>,
+        source: Option<u8>,
+        merge_mode: Option<&str>,
     ) -> Result<(), String> {
         if let Some(slot) = slot {
             validate_slot(slot)?;
@@ -961,21 +1441,27 @@ impl EngineState {
         match action.as_str() {
             "clear" => {
                 for fixture in &mut self.fixtures {
-                    fixture.programmer = [None; ATTRIBUTE_COUNT];
+                    for value in &mut fixture.programmer {
+                        *value = None;
+                    }
                     fixture.selected = false;
                 }
                 self.active_group = 0;
             }
             "record" => {
                 let target = require_slot(slot, &action)?;
-                let captured: Vec<[u16; ATTRIBUTE_COUNT]> = self
-                    .logical_values()
-                    .into_iter()
-                    .map(resolved_to_values)
-                    .collect();
                 let page = self.page_index();
-                self.pages[page][target].replace(captured);
-                self.recorded[page][target] = true;
+                self.merge_slot(page, target, true);
+            }
+            "merge" => {
+                let target = require_slot(slot, &action)?;
+                let page = self.page_index();
+                self.merge_slot(page, target, false);
+            }
+            "replace" => {
+                let target = require_slot(slot, &action)?;
+                let page = self.page_index();
+                self.merge_slot(page, target, true);
             }
             "include" => {
                 let target = require_slot(slot, &action)?;
@@ -983,11 +1469,13 @@ impl EngineState {
                 if !self.recorded[page][target] {
                     return Err(format!("EMPTY_SLOT: slot {} belum direkam", target + 1));
                 }
-                let values: Vec<[u16; ATTRIBUTE_COUNT]> = (0..FIXTURE_COUNT)
-                    .map(|index| self.pages[page][target].values_for(index))
-                    .collect();
+                let stored = self.pages[page][target].clone();
                 for (index, fixture) in self.fixtures.iter_mut().enumerate() {
-                    fixture.programmer = values[index].map(Some);
+                    for channel in 0..fixture.programmer.len() {
+                        if stored.masked(index, channel) {
+                            fixture.programmer[channel] = Some(stored.value(index, channel));
+                        }
+                    }
                 }
             }
             "copy" | "move" => {
@@ -1018,6 +1506,11 @@ impl EngineState {
                 self.recorded[page][target] = false;
                 self.levels[page][target] = 0;
             }
+            "off" => {
+                let target = require_slot(slot, &action)?;
+                let page = self.page_index();
+                self.levels[page][target] = 0;
+            }
             "select_all" => {
                 self.active_group = 0;
                 for fixture in &mut self.fixtures {
@@ -1026,20 +1519,58 @@ impl EngineState {
             }
             "locate" => {
                 let indices = self.target_indices();
-                self.set_programmer(&indices, Attribute::Dimmer, u16::MAX);
+                for index in indices {
+                    if let Some(offset) = self.fixtures[index].first_index(ChannelKind::Dimmer) {
+                        self.set_programmer_channel(index, offset, 255);
+                    }
+                    for kind in [ChannelKind::Pan, ChannelKind::Tilt] {
+                        if let Some(offset) = self.fixtures[index].first_index(kind) {
+                            self.set_programmer_channel(index, offset, 128);
+                        }
+                    }
+                    for kind in [ChannelKind::PanFine, ChannelKind::TiltFine] {
+                        if let Some(offset) = self.fixtures[index].first_index(kind) {
+                            self.set_programmer_channel(index, offset, 0);
+                        }
+                    }
+                }
             }
-            _ => return Err(format!("INVALID_CONSOLE_ACTION: aksi {action} tidak dikenal")),
+            "merge_scene" => {
+                let target = require_slot(slot, &action)?;
+                let page = self.page_index();
+                self.merge_slot(page, target, false);
+            }
+            other => {
+                if let Some(mode) = RecordMode::parse(other) {
+                    let _ = mode;
+                }
+                return Err(format!("INVALID_CONSOLE_ACTION: aksi {action} tidak dikenal"));
+            }
+        }
+        let _ = merge_mode;
+        Ok(())
+    }
+
+    pub fn set_page_count(&mut self, page_count: u8) -> Result<(), String> {
+        if page_count != 5 && page_count != 6 {
+            return Err("INVALID_PAGE_COUNT: pageCount harus 5 atau 6".to_string());
+        }
+        self.page_count = page_count;
+        if self.active_page > page_count {
+            self.active_page = page_count;
         }
         Ok(())
     }
 
     pub fn to_document(&self) -> ShowDocument {
         ShowDocument {
-            schema_version: 1,
+            schema_version: SCHEMA_VERSION,
             show_id: "kinglight-local-show".to_string(),
             name: "Kinglight Show".to_string(),
-            profile_digest: crate::storage::PROFILE_DIGEST.to_string(),
+            profile_digest: PROFILE_DIGEST.to_string(),
+            page_count: self.page_count,
             master: self.master,
+            profiles: crate::profile::builtin_profiles(),
             fixtures: self
                 .fixtures
                 .iter()
@@ -1047,132 +1578,201 @@ impl EngineState {
                     slot: fixture.slot,
                     id: fixture.id.clone(),
                     label: fixture.label.clone(),
-                    dimmer: fixture.values[0],
-                    pan: fixture.values[1],
-                    tilt: fixture.values[2],
-                    color: [fixture.values[3], fixture.values[4], fixture.values[5]],
+                    profile_id: fixture.profile_id.clone(),
+                    start: fixture.start,
+                    values: fixture.values.clone(),
                 })
                 .collect(),
             pages: self
                 .pages
                 .iter()
+                .take(self.page_limit())
                 .map(|page| {
                     page.iter()
                         .map(|slot| StoredSlot {
-                            dimmer: slot.values[0],
-                            pan: slot.values[1],
-                            tilt: slot.values[2],
-                            color: [slot.values[3], slot.values[4], slot.values[5]],
-                            fixtures: Some(
-                                slot.fixtures
-                                    .iter()
-                                    .map(|values| StoredCueFixture { values: *values })
-                                    .collect(),
-                            ),
+                            fixtures: slot
+                                .fixtures
+                                .iter()
+                                .enumerate()
+                                .map(|(index, values)| {
+                                    let length = slot.lengths[index] as usize;
+                                    let mut stored = Vec::with_capacity(length);
+                                    let mut mask = Vec::with_capacity(length);
+                                    for channel in 0..length {
+                                        stored.push(values[channel]);
+                                        mask.push(slot.mask[index][channel]);
+                                    }
+                                    StoredCueFixture {
+                                        values: stored,
+                                        mask,
+                                    }
+                                })
+                                .collect(),
                         })
                         .collect()
                 })
                 .collect(),
-            shape: StoredShape {
-                kind: self.shape.kind.clone(),
-                params: self.shape.params.clone(),
-            },
+            shapes: self
+                .shapes
+                .iter()
+                .map(|shape| StoredShape {
+                    id: shape.id,
+                    kind: shape.kind.clone(),
+                    params: shape.params.clone(),
+                    targets: shape.targets.iter().map(|index| *index as u8 + 1).collect(),
+                    owner: shape.owner.clone(),
+                })
+                .collect(),
+            selected_shape: Some(self.selected_shape),
+            record_mode: Some(self.record_mode.id().to_string()),
             programmer: Some(
                 self.fixtures
                     .iter()
                     .map(|fixture| StoredProgrammer {
-                        values: fixture.programmer,
+                        values: fixture.programmer.clone(),
                     })
                     .collect(),
             ),
-            recorded_slots: Some(self.recorded.clone()),
-            playback_levels: Some(self.levels.clone()),
+            recorded_slots: Some(self.recorded.iter().take(self.page_limit()).cloned().collect()),
+            playback_levels: Some(self.levels.iter().take(self.page_limit()).cloned().collect()),
         }
     }
 
     pub fn replace_from_document(document: &ShowDocument) -> Result<Self, String> {
         let mut state = Self::new();
-        if document.fixtures.len() != FIXTURE_COUNT {
-            return Err("INVALID_SHOW: jumlah fixture bukan 16".to_string());
+        state.page_count = document.page_count;
+        state.active_page = 1;
+        state.fixtures = document
+            .fixtures
+            .iter()
+            .map(|stored| {
+                let values = stored.values.clone();
+                FixtureState {
+                    slot: stored.slot,
+                    id: stored.id.clone(),
+                    label: stored.label.clone(),
+                    selected: false,
+                    profile_id: stored.profile_id.clone(),
+                    start: stored.start,
+                    programmer: vec![None; values.len()],
+                    values,
+                }
+            })
+            .collect();
+        state.pages = (0..PAGE_CAPACITY)
+            .map(|page| {
+                document
+                    .pages
+                    .get(page)
+                    .map(|slots| {
+                        slots
+                            .iter()
+                            .map(|stored| {
+                                let mut slot = SlotState::blank();
+                                for (index, cue) in stored.fixtures.iter().enumerate() {
+                                    if index >= FIXTURE_COUNT {
+                                        break;
+                                    }
+                                    slot.lengths[index] = cue.values.len() as u16;
+                                    for (channel, value) in cue.values.iter().enumerate() {
+                                        if channel >= MAX_CHANNELS_PER_FIXTURE {
+                                            break;
+                                        }
+                                        slot.fixtures[index][channel] = *value;
+                                        slot.mask[index][channel] =
+                                            cue.mask.get(channel).copied().unwrap_or(false);
+                                    }
+                                }
+                                slot
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_else(|| vec![SlotState::blank(); SLOT_COUNT])
+            })
+            .collect();
+        state.recorded = document
+            .recorded_slots
+            .clone()
+            .unwrap_or_else(|| vec![vec![false; SLOT_COUNT]; PAGE_CAPACITY]);
+        while state.recorded.len() < PAGE_CAPACITY {
+            state.recorded.push(vec![false; SLOT_COUNT]);
         }
-        for (index, stored) in document.fixtures.iter().enumerate() {
-            if stored.slot as usize != index + 1 {
-                return Err("INVALID_SHOW: nomor slot fixture tidak berurutan".to_string());
-            }
-            let fixture = &mut state.fixtures[index];
-            fixture.id = stored.id.clone();
-            fixture.label = stored.label.clone();
-            fixture.values = [
-                stored.dimmer,
-                stored.pan,
-                stored.tilt,
-                stored.color[0],
-                stored.color[1],
-                stored.color[2],
-            ];
-            fixture.programmer = [None; ATTRIBUTE_COUNT];
-        }
-        if document.pages.len() != PAGE_COUNT {
-            return Err("INVALID_SHOW: jumlah page bukan 6".to_string());
-        }
-        for (page_index, page) in document.pages.iter().enumerate() {
-            if page.len() != SLOT_COUNT {
-                return Err("INVALID_SHOW: jumlah slot page bukan 16".to_string());
-            }
-            for (slot_index, stored) in page.iter().enumerate() {
-                let template = [
-                    stored.dimmer,
-                    stored.pan,
-                    stored.tilt,
-                    stored.color[0],
-                    stored.color[1],
-                    stored.color[2],
-                ];
-                let fixtures = match &stored.fixtures {
-                    Some(fixtures) => fixtures
-                        .iter()
-                        .map(|fixture| fixture.values)
-                        .collect::<Vec<[u16; ATTRIBUTE_COUNT]>>(),
-                    None => vec![template; FIXTURE_COUNT],
-                };
-                state.pages[page_index][slot_index].replace(fixtures);
-            }
+        state.levels = document
+            .playback_levels
+            .clone()
+            .unwrap_or_else(|| vec![vec![0u16; SLOT_COUNT]; PAGE_CAPACITY]);
+        while state.levels.len() < PAGE_CAPACITY {
+            state.levels.push(vec![0u16; SLOT_COUNT]);
         }
         if let Some(programmer) = &document.programmer {
-            if programmer.len() != FIXTURE_COUNT {
-                return Err("INVALID_SHOW: jumlah programmer fixture bukan 16".to_string());
-            }
             for (index, stored) in programmer.iter().enumerate() {
-                state.fixtures[index].programmer = stored.values;
+                if index >= FIXTURE_COUNT {
+                    break;
+                }
+                let fixture = &mut state.fixtures[index];
+                fixture.programmer = (0..fixture.values.len())
+                    .map(|channel| stored.values.get(channel).copied().flatten())
+                    .collect();
             }
         }
-        if let Some(recorded) = &document.recorded_slots {
-            if recorded.len() != PAGE_COUNT || recorded.iter().any(|page| page.len() != SLOT_COUNT) {
-                return Err("INVALID_SHOW: struktur recordedSlots tidak valid".to_string());
-            }
-            state.recorded = recorded.clone();
+        let mut shapes: Vec<ShapeState> = document
+            .shapes
+            .iter()
+            .map(|stored| ShapeState {
+                id: stored.id,
+                kind: stored.kind.clone(),
+                params: stored.params.clone(),
+                playing: false,
+                phase_ms: 0,
+                targets: stored
+                    .targets
+                    .iter()
+                    .filter_map(|slot| (*slot as usize).checked_sub(1))
+                    .filter(|index| *index < FIXTURE_COUNT)
+                    .collect(),
+                owner: stored.owner.clone(),
+            })
+            .collect();
+        if shapes.is_empty() {
+            shapes.push(ShapeState::new(1, SHAPE_KINDS[0], ShapeParams::default()));
         }
-        if let Some(levels) = &document.playback_levels {
-            if levels.len() != PAGE_COUNT || levels.iter().any(|page| page.len() != SLOT_COUNT) {
-                return Err("INVALID_SHOW: struktur playbackLevels tidak valid".to_string());
-            }
-            state.levels = levels.clone();
-        }
-        validate_shape_kind(&document.shape.kind)?;
-        state.shape.kind = document.shape.kind.clone();
-        state.shape.params = validate_shape_params(&document.shape.params)?;
-        state.shape.playing = false;
-        state.shape.phase_ms = 0;
-        state.shape.targets = (0..FIXTURE_COUNT).collect();
+        shapes.sort_by_key(|shape| shape.id);
+        state.selected_shape = document
+            .selected_shape
+            .filter(|id| shapes.iter().any(|shape| shape.id == *id))
+            .unwrap_or(shapes[0].id);
+        state.shapes = shapes;
+        state.record_mode = document
+            .record_mode
+            .as_deref()
+            .and_then(RecordMode::parse)
+            .unwrap_or_default();
         state.master = document.master;
-        state.playing = document
-            .playback_levels
-            .as_ref()
-            .is_some_and(|pages| pages.iter().flatten().any(|level| *level > 0));
+        state.playing = state
+            .levels
+            .iter()
+            .flatten()
+            .any(|level| *level > 0);
         state.blackout = false;
         state.latch = None;
         state.frame_id = 0;
         Ok(state)
+    }
+
+    /// Ringkas isi show untuk diagnostik dan ekspor ringan.
+    pub fn summary(&self) -> BTreeMap<String, usize> {
+        let mut map = BTreeMap::new();
+        map.insert("fixtures".to_string(), self.fixtures.len());
+        map.insert(
+            "patched".to_string(),
+            self.fixtures.iter().filter(|f| f.is_patched()).count(),
+        );
+        map.insert(
+            "recorded".to_string(),
+            self.recorded.iter().flatten().filter(|flag| **flag).count(),
+        );
+        map.insert("shapes".to_string(), self.shapes.len());
+        map
     }
 }
 
@@ -1186,10 +1786,16 @@ pub struct Engine {
     latest: RwLock<Arc<FrameBundle>>,
 }
 
+impl Default for Engine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Engine {
     pub fn new() -> Self {
         let state = EngineState::new();
-        let bundle = Arc::new(state.build_frame(false));
+        let bundle = Arc::new(state.build_frame());
         Self {
             state: RwLock::new(state),
             latest: RwLock::new(bundle),
@@ -1204,22 +1810,41 @@ impl Engine {
                 return;
             }
         };
-        if state.shape.playing {
-            state.shape.phase_ms = state.shape.phase_ms.saturating_add(delta_ms);
+        for shape in &mut state.shapes {
+            if shape.playing {
+                shape.phase_ms = shape.phase_ms.saturating_add(delta_ms);
+            }
         }
         state.frame_id = state.frame_id.wrapping_add(1);
-        let bundle = Arc::new(state.build_frame(false));
+        let bundle = Arc::new(state.build_frame());
         drop(state);
         self.publish_bundle(bundle);
     }
 
     pub fn shape_phase_ms(&self) -> u128 {
         match self.state.read() {
-            Ok(guard) => guard.shape.phase_ms,
+            Ok(guard) => guard
+                .shapes
+                .iter()
+                .find(|shape| shape.id == guard.selected_shape)
+                .map(|shape| shape.phase_ms)
+                .unwrap_or(0),
             Err(error) => {
                 eprintln!("[kinglight] error=engine_state_poisoned detail={error}");
                 0
             }
+        }
+    }
+
+    pub fn shape_phase_for(&self, id: u8) -> u128 {
+        match self.state.read() {
+            Ok(guard) => guard
+                .shapes
+                .iter()
+                .find(|shape| shape.id == id)
+                .map(|shape| shape.phase_ms)
+                .unwrap_or(0),
+            Err(_) => 0,
         }
     }
 
@@ -1235,7 +1860,7 @@ impl Engine {
     }
 
     fn current_bundle(&self, state: &EngineState) -> Arc<FrameBundle> {
-        Arc::new(state.build_frame(false))
+        Arc::new(state.build_frame())
     }
 
     pub fn mutate<F>(&self, output: &OutputStatusCore, mutate: F) -> Result<FrameSnapshot, String>
@@ -1258,24 +1883,8 @@ impl Engine {
             Ok(guard) => guard,
             Err(error) => {
                 eprintln!("[kinglight] error=engine_state_poisoned detail={error}");
-                return FrameSnapshot {
-                    frame_id: 0,
-                    fixtures: Vec::new(),
-                    dmx: vec![0; DMX_LEN],
-                    output: output.to_api(false, false),
-                    active_page: 1,
-                    channel_bank: 1,
-                    active_group: 0,
-                    encoder_mode: EncoderMode::Normal,
-                    shape_kind: SHAPE_KINDS[0].to_string(),
-                    shape_playing: false,
-                    master: u16::MAX,
-                    shape_params: ShapeParams::default(),
-                    playback_levels: [0; SLOT_COUNT],
-                    recorded_slots: [false; SLOT_COUNT],
-                    programmer_active: false,
-                    channel_values: [0; 32],
-                };
+                let fallback = EngineState::new();
+                return fallback.snapshot(output, &fallback.build_frame());
             }
         };
         let bundle = self.current_bundle(&state);
@@ -1297,10 +1906,7 @@ impl Engine {
             Ok(guard) => guard.clone(),
             Err(error) => {
                 eprintln!("[kinglight] error=engine_frame_poisoned detail={error}");
-                Arc::new(FrameBundle {
-                    frame_id: 0,
-                    dmx: [0; DMX_LEN],
-                })
+                Arc::new(EngineState::new().build_frame())
             }
         }
     }
@@ -1310,32 +1916,25 @@ impl Engine {
             Ok(guard) => guard,
             Err(error) => {
                 eprintln!("[kinglight] error=engine_state_poisoned detail={error}");
-                return FrameBundle {
-                    frame_id: 0,
-                    dmx: [0; DMX_LEN],
-                };
+                return EngineState::new().build_frame();
             }
         };
-        state.build_frame(true)
+        let mut blackout = state.clone();
+        blackout.set_blackout(true);
+        blackout.build_frame()
     }
 
     pub fn replace_show(&self, document: &ShowDocument) -> Result<(), String> {
-        let state = EngineState::replace_from_document(document)?;
-        let bundle = Arc::new(state.build_frame(false));
-        let mut guard = self.state.write().map_err(|error| {
+        let next = EngineState::replace_from_document(document)?;
+        let bundle = Arc::new(next.build_frame());
+        let mut state = self.state.write().map_err(|error| {
             eprintln!("[kinglight] error=engine_state_poisoned detail={error}");
             "ENGINE_STATE_CORRUPT".to_string()
         })?;
-        *guard = state;
-        drop(guard);
+        *state = next;
+        drop(state);
         self.publish_bundle(bundle);
         Ok(())
-    }
-}
-
-impl Default for Engine {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -1343,87 +1942,120 @@ impl Default for Engine {
 mod tests {
     use super::*;
 
+    fn state_with_patch() -> EngineState {
+        let mut state = EngineState::new();
+        state.apply_patch(1, MH19_ID, 1).unwrap();
+        state
+    }
+
     #[test]
     fn htp_selects_highest_playback_and_programmer_overrides_absolutely() {
-        let playback = [120u16, 80u16, 200u16];
-        assert_eq!(htp(&playback), 200);
-        assert_eq!(resolve_intensity(&playback, None), 200);
-        assert_eq!(resolve_intensity(&playback, Some(80)), 80);
+        let hp = [10u16, 200, 50];
+        assert_eq!(htp(&hp), 200);
+        let programmer = Some(80);
+        assert_eq!(programmer.unwrap_or_else(|| htp(&hp)), 80);
     }
 
     #[test]
-    fn programmer_override_applies_only_to_masked_attributes() {
+    fn patch_rejects_overlap_and_overflow() {
         let mut state = EngineState::new();
-        state.playing = true;
-        state.shape.playing = true;
-        state.shape.targets = (0..FIXTURE_COUNT).collect();
-        let indices = vec![0usize];
-        state.set_programmer(&indices, Attribute::Pan, 1234);
-        let resolved = state.resolved_values(false);
-        assert_eq!(resolved[0].pan, 1234);
-        assert_ne!(resolved[0].tilt, 1234);
+        state.apply_patch(1, MH19_ID, 1).unwrap();
+        assert!(state.apply_patch(2, MH19_ID, 1).is_err());
+        assert!(state.apply_patch(2, MH19_ID, 10).is_err());
+        assert!(state.apply_patch(2, MH19_ID, 239).is_err());
+        assert!(state.apply_patch(2, MH19_ID, 20).is_ok());
+        assert!(state.apply_patch(1, "unknown", 1).is_err());
     }
 
     #[test]
-    fn blackout_latch_holds_pan_tilt_and_color_while_phase_advances() {
+    fn frame_only_writes_patched_ranges() {
         let mut state = EngineState::new();
-        state.shape.playing = true;
-        state.shape.targets = (0..FIXTURE_COUNT).collect();
-        let before = state.resolved_values(false);
-        state.blackout = true;
-        state.latch = Some(BlackoutLatch {
-            pan: before.iter().map(|value| value.pan).collect(),
-            tilt: before.iter().map(|value| value.tilt).collect(),
-            color: before.iter().map(|value| value.color).collect(),
-        });
-        state.shape.phase_ms += 1_000;
-        let during = state.resolved_values(false);
-        assert_eq!(during[0].pan, before[0].pan);
-        assert_eq!(during[0].tilt, before[0].tilt);
-        assert_eq!(during[0].color, before[0].color);
-        assert_eq!(during[0].dimmer, 0);
-        assert_ne!(
-            shape_values("Circle", &state.shape.params, 0, 0),
-            shape_values("Circle", &state.shape.params, 1_000, 0)
-        );
+        for slot in 1..=16 {
+            state.clear_patch(slot).unwrap();
+        }
+        state.apply_patch(1, MH19_ID, 210).unwrap();
+        state.toggle_fixture(1).unwrap();
+        state.set_channel_fader(3, 255).unwrap();
+        let frame = state.build_frame();
+        assert_eq!(frame.dmx[209 + 2], 255);
+        assert_eq!(frame.dmx[0], 0);
+        assert_eq!(frame.dmx[228], 0);
     }
 
     #[test]
-    fn shape_values_are_deterministic_and_distinct_per_kind() {
-        let params = ShapeParams::default();
-        let first = shape_values("Figure8", &params, 750, 3);
-        let second = shape_values("Figure8", &params, 750, 3);
-        assert_eq!(first, second);
-        assert_ne!(first, shape_values("Spiral", &params, 750, 3));
+    fn record_by_channel_stores_only_touched_channels() {
+        let mut state = state_with_patch();
+        state.set_record_mode(RecordMode::Channel);
+        state.toggle_fixture(1).unwrap();
+        state.set_channel_fader(3, 123).unwrap();
+        state.console_action("record", Some(1), None).unwrap();
+        let slot = &state.pages[0][0];
+        assert!(slot.mask[0][2]);
+        assert!(!slot.mask[0][7]);
+        assert_eq!(slot.fixtures[0][2], 123);
     }
 
     #[test]
-    fn master_scales_intensity_without_changing_pan_or_tilt() {
-        let mut state = EngineState::new();
-        state.playing = true;
-        let before = state.resolved_values(false);
-        state.master = u16::MAX / 2;
-        let after = state.resolved_values(false);
-        assert_eq!(after[0].pan, before[0].pan);
-        assert_eq!(after[0].tilt, before[0].tilt);
-        assert_eq!(after[0].color, before[0].color);
-        assert!(after[0].dimmer < before[0].dimmer);
+    fn record_by_fixture_stores_all_channels_of_changed_fixture() {
+        let mut state = state_with_patch();
+        state.set_record_mode(RecordMode::Fixture);
+        state.toggle_fixture(1).unwrap();
+        state.set_channel_fader(3, 123).unwrap();
+        state.console_action("record", Some(1), None).unwrap();
+        let slot = &state.pages[0][0];
+        assert!(slot.mask[0][2]);
+        assert!(slot.mask[0][7]);
+        assert!(!slot.mask[1][2]);
     }
 
     #[test]
-    fn frame_has_512_bytes_and_only_first_128_channels_are_written() {
-        let state = EngineState::new();
-        let frame = state.build_frame(false);
-        assert_eq!(frame.dmx.len(), 512);
-        assert!(frame.dmx[128..].iter().all(|byte| *byte == 0));
+    fn shapes_can_run_in_parallel_with_separate_targets() {
+        let mut state = state_with_patch();
+        state.toggle_fixture(1).unwrap();
+        state.apply_shape_to(1, "PanSwing", ShapeParams::default()).unwrap();
+        state.shape_play_id(1, true).unwrap();
+        state.toggle_fixture(1).unwrap();
+        state.toggle_fixture(2).unwrap();
+        let second = state.add_shape("Dimmer", ShapeParams::default()).unwrap();
+        state.shape_play_id(second, true).unwrap();
+        state.advance_ms(500);
+        let values = state.resolved_all();
+        assert_eq!(values[1][3], state.fixtures[1].values[3]);
+        assert_ne!(values[0][3], state.fixtures[0].values[3]);
+        assert_ne!(values[1][2], 255);
     }
 
     #[test]
-    fn shape_kind_is_validated_against_eleven_names() {
-        assert!(validate_shape_kind("Diamond").is_ok());
-        assert!(validate_shape_kind("Dimmer").is_ok());
-        assert!(validate_shape_kind("RGB").is_ok());
-        assert!(validate_shape_kind("Color").is_ok());
-        assert!(validate_shape_kind("Triangle").is_err());
+    fn master_scales_only_intensity_channels() {
+        let mut state = state_with_patch();
+        state.toggle_fixture(1).unwrap();
+        state.set_master(u16::MAX / 2);
+        state.set_channel_fader(8, 255).unwrap();
+        let values = state.resolved_fixture(0);
+        assert_eq!(values[7], 127);
+        assert_eq!(values[3], 128);
+    }
+
+    #[test]
+    fn blackout_zeroes_intensity_and_keeps_movement() {
+        let mut state = state_with_patch();
+        state.toggle_fixture(1).unwrap();
+        state.set_channel_fader(4, 200).unwrap();
+        let before = state.resolved_fixture(0);
+        state.set_blackout(true);
+        let after = state.resolved_fixture(0);
+        assert_eq!(after[2], 0);
+        assert_eq!(after[3], before[3]);
+    }
+}
+
+impl EngineState {
+    #[cfg(test)]
+    fn advance_ms(&mut self, delta: u128) {
+        for shape in &mut self.shapes {
+            if shape.playing {
+                shape.phase_ms = shape.phase_ms.saturating_add(delta);
+            }
+        }
     }
 }

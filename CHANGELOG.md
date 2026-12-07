@@ -1,5 +1,28 @@
 # Changelog Kinglight
 
+## 0.3.0
+
+### Ditambahkan
+
+- Profil fixture dan patch: empat profil bawaan (Moving Head 19CH mengikuti urutan header video `Color`/`Shutter`/`Dimmer`, LED PAR 8CH, Generic 16CH, Generic 32CH) dengan validasi alamat 1..256 dan penolakan rentang bertabrakan. Fixture tanpa patch tidak mengeluarkan DMX. Menu Setup kini berisi Patch Fixture.
+- Engine kanal generik berbasis jenis kanal (dimmer, pan/tilt coarse+fine, RGB, gobo, prism, zoom, focus, dan lain-lain) dengan resolusi HTP untuk kanal intensitas dan LTP untuk kanal lain, programmer absolut per kanal, dan master yang hanya mengukur kanal intensitas.
+- Mode record by channel (hanya kanal tersentuh programmer yang disimpan) dan by fixture (seluruh kanal fixture yang berubah), plus aksi merge dan replace untuk slot yang sudah terisi.
+- Sampai 10 shape dapat berjalan bersamaan dengan target dan fase independen. Menu Shape Parameter kini berisi tombol Shape Lain untuk memilih, memutar, menghentikan, menghapus, dan menambah shape.
+- Aksi flash per slot playback.
+- Jumlah page playback dapat dipilih 5 (80 playback mengikuti manual KK-256A) atau 6 (96 playback mengikuti video acuan). Show baru memakai 5 page.
+
+### Diubah
+
+- Format show naik ke schema v2. Showfile v1 (schema 1) dimuat melalui migrasi otomatis ke profil 19CH; page keenam pada show lama dipertahankan. Showfile v2 ditulis saat save.
+- Display utama menampilkan tabel kanal dinamis sesuai footprint profil dengan dua kolom adres, nama, nilai 3 digit, dan penanda kanal hasil edit programmer.
+- Tombol fader fixture menampilkan alamat DMX kanun dari patch aktif dan menyala untuk kanal yang sedang diedit programmer. Atribut bank 17-32 kini absolut (`ch17`..`ch32`).
+
+### Batas v0.3.0
+
+- Chase 100 step dan mesin waktu fade (HW/HF/LW/LF/Link, mode scene 0-3) belum tersedia; keduanya dijadwalkan pada v0.4.0. Menu Time saat ini hanya mengatur BPM shape.
+- Playback parameter shape (static/timed) dan backup/restore USB belum tersedia.
+- Art-Net baru teruji ke receiver loopback; node fisik belum teruji. Installer tidak ditandatangani.
+
 ## Unreleased (Pasca-v0.2.0)
 
 Catatan: Biner dan tag rilis `v0.2.0` tetap berada pada commit `90cccb6`. Perubahan di bawah berasal dari commit `d1f7fd9` pada branch `main` sebelum rilis biner berikutnya.

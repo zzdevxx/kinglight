@@ -13,7 +13,7 @@ import {
 } from "../lib/console";
 import { clamp } from "../lib/format";
 import { defaultShapeParams } from "../lib/shapes";
-import type { EncoderMode, FrameSnapshot, RunCommand } from "../types";
+import { getSelectedShape, type EncoderMode, type FrameSnapshot, type RunCommand } from "../types";
 
 interface EncoderDeckProps {
   frame: FrameSnapshot;
@@ -45,15 +45,16 @@ function numericValue(text: string): number {
 
 export function EncoderDeck({ frame, run, pair, onPair }: EncoderDeckProps) {
   const dragRef = useRef<{ axis: "a" | "b"; lastX: number; remainder: number } | null>(null);
-  const shapeParamsRef = useRef(frame.shapeParams ?? defaultShapeParams());
+  const selectedShape = getSelectedShape(frame);
+  const shapeParamsRef = useRef(selectedShape?.params ?? defaultShapeParams());
   const pendingShapeCountRef = useRef(0);
   const selected = frame.fixtures.find((fixture) => fixture.selected);
 
   useEffect(() => {
     if (pendingShapeCountRef.current === 0) {
-      shapeParamsRef.current = frame.shapeParams ?? defaultShapeParams();
+      shapeParamsRef.current = selectedShape?.params ?? defaultShapeParams();
     }
-  }, [frame.shapeParams]);
+  }, [selectedShape]);
   const targets = encoderTargets(pair);
 
   const valueFor = (axis: "a" | "b") => {
@@ -63,7 +64,7 @@ export function EncoderDeck({ frame, run, pair, onPair }: EncoderDeckProps) {
     const params =
       pendingShapeCountRef.current > 0
         ? shapeParamsRef.current
-        : (frame.shapeParams ?? defaultShapeParams());
+        : (selectedShape?.params ?? defaultShapeParams());
     return {
       target,
       ariaText: encoderDisplayValue(target, params, pan, tilt),
@@ -81,12 +82,12 @@ export function EncoderDeck({ frame, run, pair, onPair }: EncoderDeckProps) {
     const base =
       pendingShapeCountRef.current > 0
         ? shapeParamsRef.current
-        : (frame.shapeParams ?? defaultShapeParams());
+        : (selectedShape?.params ?? defaultShapeParams());
     const next = applyEncoderStep(base, target, sign, frame.encoderMode);
     shapeParamsRef.current = next;
     pendingShapeCountRef.current += 1;
     void run("shape-encoder", () =>
-      commands.setShape(frame.shapeKind, next).finally(() => {
+      commands.setShape(selectedShape?.kind ?? "Circle", next, selectedShape?.id).finally(() => {
         pendingShapeCountRef.current = Math.max(0, pendingShapeCountRef.current - 1);
       }),
     );

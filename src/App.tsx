@@ -8,6 +8,7 @@ import { useKinglight } from "./hooks/useKinglight";
 import { commands } from "./ipc";
 import { HOME_VIEW, viewBack, type DisplayView, type EncoderPair } from "./lib/console";
 import { formatError } from "./lib/format";
+import { getSelectedShape } from "./types";
 
 type DialogName = "show" | "artnet" | "dmx";
 
@@ -133,9 +134,10 @@ export default function App() {
     }
     if (view.kind === "shape-params") {
       if (kinglight.frame) {
-        const active = kinglight.frame.shapePlaying;
+        const active = getSelectedShape(kinglight.frame)?.playing ?? false;
+        const shapeId = getSelectedShape(kinglight.frame)?.id;
         void kinglight.run(active ? "shape-stop" : "shape-play", () =>
-          commands.shapePlay(!active),
+          commands.shapePlay(!active, shapeId),
         );
       }
       return;

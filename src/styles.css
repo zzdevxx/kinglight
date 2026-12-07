@@ -808,9 +808,35 @@ select {
   gap: 3px;
 }
 
+.kl-channel-cols {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.kl-channel-col {
+  display: grid;
+  gap: 3px;
+  align-content: start;
+}
+
+.kl-channel-row.is-edited {
+  border-color: var(--amber);
+  background: rgb(120 72 6 / 55%);
+}
+
+.kl-shape-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 6px;
+  align-items: stretch;
+}
+
 .kl-channel-row {
   display: grid;
-  grid-template-columns: 14px minmax(0, 1fr) auto;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
   align-items: center;
   gap: 4px;
   padding: 4px 5px;

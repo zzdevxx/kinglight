@@ -2,6 +2,7 @@ pub mod artnet;
 pub mod commands;
 pub mod engine;
 pub mod model;
+pub mod profile;
 pub mod storage;
 
 use std::ffi::OsStr;
@@ -17,7 +18,6 @@ use tauri::{Manager, WindowEvent};
 use tokio::sync::RwLock;
 
 pub const FIXTURE_COUNT: usize = 16;
-pub const FIXTURE_FOOTPRINT: usize = 8;
 pub const DMX_LEN: usize = 512;
 pub const ART_DMX_LEN: usize = 530;
 pub const ARTNET_PORT: u16 = 6454;
@@ -163,13 +163,22 @@ pub fn run() {
             commands::select_fixture,
             commands::set_group,
             commands::set_page,
+            commands::set_page_count,
             commands::set_bank,
             commands::set_fader,
+            commands::set_record_mode,
+            commands::apply_patch,
+            commands::clear_patch,
+            commands::list_profiles,
             commands::set_encoder,
             commands::set_shape,
+            commands::add_shape,
+            commands::select_shape,
+            commands::delete_shape,
             commands::shape_play,
             commands::set_blackout,
             commands::set_playing,
+            commands::set_flash,
             commands::console_action,
             commands::set_playback,
             commands::configure_output,

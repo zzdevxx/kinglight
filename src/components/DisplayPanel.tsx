@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
 import { commands } from "../ipc";
 import {
-  fixtureChannelRows,
-  fixtureDmxStart,
+  firstFreeStart,
   formatDmxAddress,
   HOME_VIEW,
   viewBack,
@@ -26,13 +25,15 @@ import {
   sizeToDisplay,
   spreadToDisplay,
 } from "../lib/shapes";
-import type {
-  FrameSnapshot,
-  RunCommand,
-  ShapeCategory,
-  ShapeDirection,
-  ShapeInterleave,
-  ShapeParams,
+import {
+  getSelectedShape,
+  type FixtureProfile,
+  type FrameSnapshot,
+  type RunCommand,
+  type ShapeCategory,
+  type ShapeDirection,
+  type ShapeInterleave,
+  type ShapeParams,
 } from "../types";
 
 interface DisplayPanelProps {
@@ -113,10 +114,27 @@ export function DisplayPanel({
   onOpenDialog,
 }: DisplayPanelProps) {
   const [editing, setEditing] = useState<{ key: NumericParam; text: string } | null>(null);
+  const [profiles, setProfiles] = useState<FixtureProfile[]>([]);
   useEffect(() => {
     setEditing(null);
   }, [view.kind]);
-  const params: ShapeParams = frame.shapeParams ?? defaultShapeParams();
+  useEffect(() => {
+    let alive = true;
+    void commands
+      .listProfiles()
+      .then((list) => {
+        if (alive) setProfiles(list);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const selectedShape = getSelectedShape(frame);
+  const shapeKind = selectedShape?.kind ?? "Circle";
+  const shapeId = selectedShape?.id;
+  const shapePlaying = selectedShape?.playing ?? false;
+  const params: ShapeParams = selectedShape?.params ?? defaultShapeParams();
   const selectedFixtures = frame.fixtures.filter((fixture) => fixture.selected);
   const selected = selectedFixtures[0];
   const recorded = frame.recordedSlots ?? [];
@@ -130,7 +148,7 @@ export function DisplayPanel({
     else if (key === "bpm") next.bpm = clamp(parsed, 1, 240);
     else if (key === "repeat") next.repeat = degreesToRepeat(parsed);
     else next.spread = displayToSpread(parsed);
-    void run("shape-param", () => commands.setShape(frame.shapeKind, next));
+    void run("shape-param", () => commands.setShape(shapeKind, next, shapeId));
   };
 
   const currentParamNumber = (key: NumericParam): string => {
@@ -214,27 +232,27 @@ export function DisplayPanel({
 
   const setInterleave = (value: ShapeInterleave) => {
     void run("shape-interleave", () =>
-      commands.setShape(frame.shapeKind, { ...params, interleave: value }),
+      commands.setShape(shapeKind, { ...params, interleave: value }, shapeId),
     );
   };
 
   const setDirection = (value: ShapeDirection) => {
     void run("shape-direction", () =>
-      commands.setShape(frame.shapeKind, { ...params, direction: value }),
+      commands.setShape(shapeKind, { ...params, direction: value }, shapeId),
     );
   };
 
   const playShape = (active: boolean) => {
     void run(active ? "shape-play" : "shape-stop", async () => {
-      await commands.setShape(frame.shapeKind, params);
-      return commands.shapePlay(active);
+      await commands.setShape(shapeKind, params, shapeId);
+      return commands.shapePlay(active, shapeId);
     });
   };
 
   const selectCategory = (category: ShapeCategory, stayInParams = false) => {
-    const kind = primaryKindForCategory(category, frame.shapeKind);
+    const kind = primaryKindForCategory(category, shapeKind);
     const next = defaultShapeParams(category);
-    void run("shape-category", () => commands.setShape(kind, next));
+    void run("shape-category", () => commands.setShape(kind, next, shapeId));
     if (!stayInParams && category === "Tilt/Pan") {
       onView({ kind: "shape-edit", category });
     } else {
@@ -262,7 +280,31 @@ export function DisplayPanel({
   );
 
   const renderScreen = () => {
-    if (view.kind === "record") return slotPicker("RECORD / PILIH SLOT");
+    if (view.kind === "record") {
+      return (
+        <div>
+          <div className="kl-btn-row kl-btn-row-3" role="group" aria-label="Mode record">
+            <button
+              type="button"
+              className="kl-key kl-screen-btn"
+              aria-pressed={frame.recordMode === "channel"}
+              onClick={() => void run("record-mode", () => commands.setRecordMode("channel"))}
+            >
+              BY CHANNEL
+            </button>
+            <button
+              type="button"
+              className="kl-key kl-screen-btn"
+              aria-pressed={frame.recordMode === "fixture"}
+              onClick={() => void run("record-mode", () => commands.setRecordMode("fixture"))}
+            >
+              BY FIXTURE
+            </button>
+          </div>
+          {slotPicker("RECORD / PILIH SLOT")}
+        </div>
+      );
+    }
 
     if (view.kind === "operation-pick") {
       return (
@@ -304,13 +346,18 @@ export function DisplayPanel({
               type="button"
               className="kl-key kl-menu-key"
               onClick={() => {
-                const category = categoryForKind(frame.shapeKind);
+                const category = categoryForKind(shapeKind);
                 if (item.id === "playback-shape" || item.id === "edit-shape") {
                   onView({ kind: "shape-category" });
                 } else if (item.id === "shape-param" || item.id === "playback-param") {
                   onView({ kind: "shape-params", category });
                 } else if (item.id === "delete-shape") {
-                  void run("shape-stop", () => commands.shapePlay(false));
+                  if (shapeId !== undefined) {
+                    void run("shape-delete", async () => {
+                      await commands.shapePlay(false, shapeId);
+                      return commands.deleteShape(shapeId);
+                    });
+                  }
                   onView(HOME_VIEW);
                 } else {
                   onView({ kind: "operation", action: "include" });
@@ -325,7 +372,7 @@ export function DisplayPanel({
     }
 
     if (view.kind === "shape-category") {
-      const currentCategory = categoryForKind(frame.shapeKind);
+      const currentCategory = categoryForKind(shapeKind);
       return (
         <div className="kl-menu" role="group" aria-label="Playback Shape">
           <p className="kl-prompt">PLAYBACK SHAPE</p>
@@ -355,9 +402,9 @@ export function DisplayPanel({
                 key={kind}
                 type="button"
                 className="kl-key kl-shape-key"
-                aria-pressed={frame.shapeKind === kind}
+                aria-pressed={shapeKind === kind}
                 onClick={() => {
-                  void run("shape-kind", () => commands.setShape(kind, params));
+                  void run("shape-kind", () => commands.setShape(kind, params, shapeId));
                   onView({ kind: "shape-params", category });
                 }}
               >
@@ -376,7 +423,7 @@ export function DisplayPanel({
       const sprVal = spreadToDisplay(params.spread);
       const sprSuffix = params.interleave !== "none" ? ` ${params.interleave.toUpperCase()}` : "";
       const sprText = sprVal === 0 ? "SPR : NONE" : `SPR : ${sprVal} / 63${sprSuffix}`;
-      const currentCategory = categoryForKind(frame.shapeKind);
+      const currentCategory = categoryForKind(shapeKind);
 
       return (
         <div className="kl-shape-screen">
@@ -443,12 +490,126 @@ export function DisplayPanel({
 
             <button
               type="button"
-              className={`kl-key kl-shape-toggle${frame.shapePlaying ? " is-playing" : ""}`}
-              onClick={() => playShape(!frame.shapePlaying)}
+              className={`kl-key kl-shape-toggle${shapePlaying ? " is-playing" : ""}`}
+              onClick={() => playShape(!shapePlaying)}
             >
-              {frame.shapePlaying ? "■ STOP SHAPE" : "▶ PLAY SHAPE"}
+              {shapePlaying ? "■ STOP SHAPE" : "▶ PLAY SHAPE"}
+            </button>
+            <button
+              type="button"
+              className="kl-key kl-screen-btn"
+              onClick={() => onView({ kind: "shape-list" })}
+            >
+              {`SHAPE LAIN (${frame.shapes.length}/10)`}
             </button>
           </div>
+        </div>
+      );
+    }
+
+    if (view.kind === "shape-list") {
+      return (
+        <div className="kl-menu" role="group" aria-label="Daftar shape">
+          <p className="kl-prompt">SHAPE AKTIF</p>
+          {frame.shapes.map((shape) => (
+            <div className="kl-shape-row" key={shape.id}>
+              <button
+                type="button"
+                className={`kl-key kl-menu-key${shape.id === shapeId ? " is-current" : ""}`}
+                aria-pressed={shape.id === shapeId}
+                onClick={() => void run("shape-select", () => commands.selectShape(shape.id))}
+              >
+                {`${shape.id}. ${shapeMenuLabel(shape.kind)}${shape.playing ? " (PLAY)" : ""}`}
+              </button>
+              <button
+                type="button"
+                className="kl-key kl-screen-btn"
+                aria-label={shape.playing ? `Stop shape ${shape.id}` : `Play shape ${shape.id}`}
+                onClick={() =>
+                  void run("shape-toggle", () =>
+                    commands.shapePlay(!shape.playing, shape.id),
+                  )
+                }
+              >
+                {shape.playing ? "STOP" : "PLAY"}
+              </button>
+              <button
+                type="button"
+                className="kl-key kl-screen-btn"
+                aria-label={`Hapus shape ${shape.id}`}
+                onClick={() =>
+                  void run("shape-delete", async () => {
+                    await commands.shapePlay(false, shape.id);
+                    return commands.deleteShape(shape.id);
+                  })
+                }
+              >
+                DEL
+              </button>
+            </div>
+          ))}
+          <button
+            type="button"
+            className="kl-key kl-menu-key"
+            disabled={frame.shapes.length >= 10}
+            onClick={() =>
+              void run("shape-add", () => commands.addShape(shapeKind, params))
+            }
+          >
+            + SHAPE BARU
+          </button>
+        </div>
+      );
+    }
+
+    if (view.kind === "patch") {
+      const target = selected ?? frame.fixtures[0];
+      const patch = frame.patches.find((item) => item.slot === target?.slot);
+      return (
+        <div className="kl-menu" role="group" aria-label="Patch fixture">
+          <p className="kl-prompt">PATCH FIXTURE</p>
+          {target ? (
+            <p className="kl-note">
+              {`Unit ${target.slot} ${patch?.patched ? `${patch.profileName} ${patch.start}-${patch.end}` : "belum terpatch"}`}
+            </p>
+          ) : (
+            <p className="kl-note">Tidak ada fixture.</p>
+          )}
+          {profiles.map((profile) => {
+            const start = target
+              ? firstFreeStart(
+                  (frame.patches ?? []).filter((item) => item.slot !== target.slot),
+                  profile.channels.length,
+                )
+              : null;
+            return (
+              <button
+                key={profile.id}
+                type="button"
+                className={`kl-key kl-menu-key${patch?.profileId === profile.id ? " is-current" : ""}`}
+                disabled={!target || start === null}
+                onClick={() => {
+                  if (!target || start === null) return;
+                  void run("patch", () =>
+                    commands.applyPatch(target.slot, profile.id, start),
+                  );
+                }}
+              >
+                {`${profile.name} (${profile.channels.length}CH)${start !== null ? ` @${start}` : ""}`}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            className="kl-key kl-menu-key"
+            disabled={!target}
+            onClick={() => {
+              if (!target) return;
+              void run("patch-clear", () => commands.clearPatch(target.slot));
+            }}
+          >
+            CLEAR PATCH
+          </button>
         </div>
       );
     }
@@ -479,15 +640,25 @@ export function DisplayPanel({
           <button type="button" className="kl-key kl-menu-key" onClick={() => onOpenDialog("dmx")}>
             3. DMX MONITOR
           </button>
+          <button type="button" className="kl-key kl-menu-key" onClick={() => onView({ kind: "patch" })}>
+            4. PATCH FIXTURE
+          </button>
         </div>
       );
     }
 
     if (selected) {
-      const startAdr = fixtureDmxStart(selected.slot);
-      const adrStart = formatDmxAddress(startAdr);
-      const adrEnd = formatDmxAddress(startAdr + 7);
-      const rows = fixtureChannelRows(selected.slot, frame.dmx, frame.channelValues);
+      const patch = frame.patches.find((item) => item.slot === selected.slot);
+      const rows = frame.channelRows ?? [];
+      const leftRows = rows.filter((_, index) => index % 2 === 0);
+      const rightRows = rows.filter((_, index) => index % 2 === 1);
+      const renderRow = (row: (typeof rows)[number]) => (
+        <div className={`kl-channel-row${row.edited ? " is-edited" : ""}`} role="row" key={row.channel}>
+          <span className="kl-channel-ch num" role="cell">{`${formatDmxAddress(row.address)} :`}</span>
+          <span className="kl-channel-name" role="cell">{row.name}</span>
+          <span className="kl-channel-val num" role="cell">{String(row.value).padStart(3, "0")}</span>
+        </div>
+      );
       return (
         <div className="kl-home-fixture">
           <div className="kl-fixture-head">
@@ -499,18 +670,19 @@ export function DisplayPanel({
               ) : null}
             </div>
             <div className="kl-fixture-adr">
-              <span className="kl-fixture-dmx num">{`Adr DMX ${adrStart}`}</span>
-              <span className="kl-fixture-range num">{`DMX ${adrStart}-${adrEnd} (8CH)`}</span>
+              {patch?.patched ? (
+                <>
+                  <span className="kl-fixture-dmx num">{`Adr DMX ${formatDmxAddress(patch.start)}`}</span>
+                  <span className="kl-fixture-range num">{`DMX ${formatDmxAddress(patch.start)}-${formatDmxAddress(patch.end)} (${patch.footprint}CH)`}</span>
+                </>
+              ) : (
+                <span className="kl-fixture-dmx num">UNPATCHED</span>
+              )}
             </div>
           </div>
-          <div className="kl-channel-grid" role="table" aria-label="Channel DMX fixture">
-            {rows.map((row) => (
-              <div className="kl-channel-row" role="row" key={row.channel}>
-                <span className="kl-channel-ch num" role="cell">{row.channel}</span>
-                <span className="kl-channel-name" role="cell">{row.name}</span>
-                <span className="kl-channel-val num" role="cell">{row.value}</span>
-              </div>
-            ))}
+          <div className="kl-channel-cols" role="table" aria-label="Channel DMX fixture">
+            <div className="kl-channel-col">{leftRows.map(renderRow)}</div>
+            <div className="kl-channel-col">{rightRows.map(renderRow)}</div>
           </div>
           {frame.programmerActive ? <p className="kl-home-prog num">PROGRAMMER ACTIVE</p> : null}
           <span className="kl-brand">Kinglight</span>

@@ -2,10 +2,9 @@ import { useState } from "react";
 import { DisplayPanel } from "./DisplayPanel";
 import { EncoderDeck } from "./EncoderDeck";
 import { commands } from "../ipc";
-import type { DisplayView, EncoderPair } from "../lib/console";
+import { pageNumbers, type DisplayView, type EncoderPair } from "../lib/console";
 import {
   faderDefinitions,
-  formatFixtureChannelButton,
   MASTER_ATTRIBUTE,
   SLOT_NUMBERS,
   type ConsoleMode,
@@ -30,7 +29,6 @@ interface ConsolePanelProps {
   onOpenDialog: (name: "show" | "artnet" | "dmx") => void;
 }
 
-const PAGES = [1, 2, 3, 4, 5, 6];
 const GROUPS = [
   { value: 1, label: "GROUP A" },
   { value: 2, label: "GROUP B" },
@@ -62,12 +60,14 @@ export function ConsolePanel({
   const [mode, setMode] = useState<ConsoleMode>("fixture");
   const definitions = faderDefinitions(mode, frame.channelBank, frame.activePage);
   const selectedFixture = frame.fixtures.find((fixture) => fixture.selected) ?? null;
-  const selectedSlot = selectedFixture ? selectedFixture.slot : null;
   const noFixture = mode === "fixture" && selectedFixture === null;
   const awaitingSlot = view.kind === "record" || view.kind === "operation";
   const levels = frame.playbackLevels ?? [];
-  const channels = frame.channelValues ?? [];
+  const faderValues = frame.faderValues ?? [];
+  const faderLabels = frame.faderLabels ?? [];
+  const faderEdits = frame.faderEdits ?? [];
   const recorded = frame.recordedSlots ?? [];
+  const pages = pageNumbers(frame.pageCount ?? 5);
 
   const sendByte = (attribute: string, byte: number) => {
     void run(attribute, () => commands.setFader(attribute, byte * 257));
@@ -114,7 +114,7 @@ export function ConsolePanel({
           <div className="console-cluster page-keys" role="group" aria-label="Halaman playback">
             <span className="cluster-label">PLAYBACK PAGE</span>
             <div className="page-key-row">
-              {PAGES.map((page) => (
+              {pages.map((page) => (
                 <button
                   key={page}
                   type="button"
@@ -222,11 +222,12 @@ export function ConsolePanel({
           {SLOT_NUMBERS.map((slot) => {
             const selected = frame.fixtures.some((fixture) => fixture.slot === slot && fixture.selected);
             const cued = recorded[slot - 1] === true;
+            const patched = frame.patches[slot - 1]?.patched ?? false;
             return (
               <button
                 key={slot}
                 type="button"
-                className={`kl-key kl-unit-key num ${slot <= 12 ? "is-standard" : "is-extended"}${selected ? " is-selected" : ""}${cued ? " is-cued" : ""}`}
+                className={`kl-key kl-unit-key num ${patched ? "is-standard" : "is-extended"}${selected ? " is-selected" : ""}${cued ? " is-cued" : ""}`}
                 {...(mode === "fixture" && !awaitingSlot ? { "aria-pressed": selected } : {})}
                 aria-label={
                   awaitingSlot
@@ -276,21 +277,22 @@ export function ConsolePanel({
             </button>
           </div>
           {definitions.map((definition) => {
-            const channelIdx =
-              definition.channel !== null ? definition.channel - 1 : definition.index;
             const byte =
               definition.channel === null
                 ? toByte(levels[definition.index])
-                : channels[channelIdx] ?? 0;
+                : (faderValues[definition.index] ?? 0);
             const clampedByte = Math.round(clamp(byte, 0, 255));
-            const unavailable = definition.disabled || noFixture;
-            const buttonLabel = formatFixtureChannelButton(selectedSlot, definition);
+            const addressLabel = faderLabels[definition.index] ?? "---";
+            const isUnassigned =
+              definition.channel !== null && addressLabel === "---";
+            const unavailable = definition.disabled || noFixture || isUnassigned;
+            const buttonLabel =
+              definition.channel === null ? definition.label : addressLabel;
             const readoutText = definition.disabled
               ? "---"
               : noFixture
                 ? "0"
                 : String(clampedByte);
-            const isUnassigned = buttonLabel === "-";
 
             return (
               <div className="kl-fader-strip" key={definition.key}>
@@ -319,7 +321,7 @@ export function ConsolePanel({
                 />
                 <button
                   type="button"
-                  className={`kl-key kl-fader-key num${isUnassigned ? " is-unassigned" : ""}`}
+                  className={`kl-key kl-fader-key num${isUnassigned ? " is-unassigned" : ""}${faderEdits[definition.index] ? " is-edited" : ""}`}
                   disabled={unavailable}
                   aria-label={`Tombol ${buttonLabel}`}
                   onClick={() => {

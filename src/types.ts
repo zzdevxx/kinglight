@@ -5,6 +5,7 @@ export interface FixtureSnapshot {
   id: string;
   label: string;
   selected: boolean;
+  patched: boolean;
   pan: number;
   tilt: number;
   dimmer: number;
@@ -22,23 +23,60 @@ export interface OutputStatus {
   lastError: string | null;
 }
 
+export interface PatchedFixture {
+  slot: number;
+  label: string;
+  patched: boolean;
+  profileId: string;
+  profileName: string;
+  footprint: number;
+  start: number;
+  end: number;
+}
+
+export interface ChannelRow {
+  channel: number;
+  address: number;
+  name: string;
+  kind: string;
+  value: number;
+  edited: boolean;
+}
+
+export interface ShapeSnapshot {
+  id: number;
+  kind: string;
+  params: ShapeParams;
+  playing: boolean;
+  targets: number[];
+  owner: string;
+  selected: boolean;
+}
+
 export interface FrameSnapshot {
   frameId: number;
   fixtures: FixtureSnapshot[];
   dmx: number[];
   output: OutputStatus;
+  pageCount: number;
   activePage: number;
   channelBank: number;
   activeGroup: number;
   encoderMode: EncoderMode;
-  shapeKind: string;
-  shapePlaying: boolean;
   master: number;
-  shapeParams: ShapeParams;
   playbackLevels: number[];
   recordedSlots: boolean[];
+  playbackKinds: string[];
   programmerActive: boolean;
   channelValues: number[];
+  patches: PatchedFixture[];
+  channelRows: ChannelRow[];
+  recordMode: string;
+  shapes: ShapeSnapshot[];
+  selectedShape: number | null;
+  faderLabels: string[];
+  faderValues: number[];
+  faderEdits: boolean[];
 }
 
 export type ShapeInterleave = "none" | "even" | "odd";
@@ -74,12 +112,43 @@ export type ShapeKind = (typeof SHAPE_KINDS)[number];
 export const SHAPE_CATEGORIES = ["Tilt/Pan", "Dimmer", "RGB", "Color"] as const;
 export type ShapeCategory = (typeof SHAPE_CATEGORIES)[number];
 
-export type ConsoleSlotAction = "record" | "include" | "copy" | "move" | "delete";
+export type ConsoleSlotAction =
+  | "record"
+  | "merge"
+  | "replace"
+  | "include"
+  | "copy"
+  | "move"
+  | "delete"
+  | "off";
+export type RecordMode = "channel" | "fixture";
+
+export interface ProfileChannel {
+  kind: string;
+  name: string;
+  htp: boolean;
+}
+
+export interface FixtureProfile {
+  id: string;
+  name: string;
+  channels: ProfileChannel[];
+}
 
 export type RunCommand = <T>(
   key: string,
   action: () => Promise<T>,
 ) => Promise<T | undefined>;
+
+export function getSelectedShape(frame: FrameSnapshot | null): ShapeSnapshot | null {
+  if (!frame) return null;
+  return (
+    frame.shapes.find((shape) => shape.id === frame.selectedShape) ??
+    frame.shapes.find((shape) => shape.selected) ??
+    frame.shapes[0] ??
+    null
+  );
+}
 
 export function isFrameSnapshot(value: unknown): value is FrameSnapshot {
   if (typeof value !== "object" || value === null) return false;

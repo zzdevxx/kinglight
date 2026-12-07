@@ -11,6 +11,7 @@ import {
 import type {
   ConsoleSlotAction,
   EncoderMode,
+  PatchedFixture,
   ShapeCategory,
   ShapeParams,
 } from "../types";
@@ -24,6 +25,8 @@ export type DisplayView =
   | { kind: "shape-category" }
   | { kind: "shape-edit"; category: ShapeCategory }
   | { kind: "shape-params"; category: ShapeCategory }
+  | { kind: "shape-list" }
+  | { kind: "patch" }
   | { kind: "time" }
   | { kind: "setup" };
 
@@ -32,51 +35,26 @@ export type EncoderTarget = "pan" | "tilt" | "size" | "speed" | "repeat" | "spre
 
 export const HOME_VIEW: DisplayView = { kind: "home" };
 
-export const FIXTURE_CHANNEL_NAMES = [
-  "Dimmer",
-  "Pan",
-  "Pan Fine",
-  "Tilt",
-  "Tilt Fine",
-  "Red",
-  "Green",
-  "Blue",
-] as const;
-
-export interface FixtureChannelRow {
-  index: number;
-  channel: number;
-  address: number;
-  name: string;
-  value: number;
-}
-
-export function fixtureDmxStart(slot: number): number {
-  const safeSlot = Math.round(clamp(slot, 1, 16));
-  return (safeSlot - 1) * 8 + 1;
-}
-
 export function formatDmxAddress(address: number): string {
-  return String(Math.round(clamp(address, 1, 512))).padStart(3, "0");
+  return String(Math.round(clamp(address, 1, 256))).padStart(3, "0");
 }
 
-export function fixtureChannelRows(
-  slot: number,
-  dmx: number[],
-  channelValues?: number[],
-): FixtureChannelRow[] {
-  const start = fixtureDmxStart(slot);
-  return FIXTURE_CHANNEL_NAMES.map((name, index) => {
-    const address = start + index;
-    const raw = dmx[address - 1] ?? channelValues?.[index] ?? 0;
-    return {
-      index,
-      channel: index + 1,
-      address,
-      name,
-      value: Math.round(clamp(raw, 0, 255)),
-    };
-  });
+export function pageNumbers(pageCount: number): number[] {
+  const count = pageCount === 6 ? 6 : 5;
+  return Array.from({ length: count }, (_, index) => index + 1);
+}
+
+export function firstFreeStart(patches: PatchedFixture[], footprint: number): number | null {
+  const end = 256 - footprint + 1;
+  for (let start = 1; start <= end; start += 1) {
+    const candidateEnd = start + footprint - 1;
+    const overlaps = patches.some(
+      (patch) =>
+        patch.patched && start <= patch.end && patch.start <= candidateEnd,
+    );
+    if (!overlaps) return start;
+  }
+  return null;
 }
 
 export function nextEncoderPair(pair: EncoderPair): EncoderPair {
@@ -94,6 +72,8 @@ export function viewBack(view: DisplayView): DisplayView {
     case "shape-category":
       return { kind: "shape-menu" };
     case "shape-menu":
+    case "shape-list":
+    case "patch":
     case "record":
     case "operation-pick":
     case "operation":

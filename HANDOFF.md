@@ -1,6 +1,8 @@
 # Handoff Kinglight
 
-Diperbarui 2026-11-30. Rilis `v0.2.0` (biner installer NSIS, arsip portable ZIP, dan tag `v0.2.0`) tetap berada pada commit `90cccb6`. Branch `main` telah menerima penyempurnaan pasca-v0.2.0 pada commit `d1f7fd9` (shader beam dual-cone, proyeksi floor spot, preset kamera panggung, penyempurnaan encoder/fader, dan pintasan `F2`/`F11`/`Escape`) yang terverifikasi di build lokal dan belum dibuatkan tag/biner rilis baru. Portal unduhan aktif pada `https://zzdree.my.id/kinglight/`. Art-Net hanya diuji ke receiver lokal; node fisik belum diuji. Installer tidak ditandatangani.
+Diperbarui 2026-12-08. Rilis `v0.2.0` (biner installer NSIS, arsip portable ZIP, dan tag `v0.2.0`) tetap berada pada commit `90cccb6`. Branch `main` telah menerima penyempurnaan pasca-v0.2.0 pada commit `d1f7fd9` (shader beam dual-cone, proyeksi floor spot, preset kamera panggung, penyempurnaan encoder/fader, dan pintasan `F2`/`F11`/`Escape`) yang terverifikasi di build lokal dan belum dibuatkan tag/biner rilis baru. Portal unduhan aktif pada `https://zzdree.my.id/kinglight/`. Art-Net hanya diuji ke receiver lokal; node fisik belum diuji. Installer tidak ditandatangani.
+
+Perubahan v0.3.0 yang belum dirilis: engine kanal generik berbasis profil, patch dengan validasi 1..256, playback 5/6 page, record by channel/fixture dengan merge/replace, sampai 10 shape paralel, flash slot, dan format show schema v2 dengan migrasi otomatis dari v1. Chase 100 step dan fade time dijadwalkan pada v0.4.0. Pengujian sesi ini: `cargo test` 26 lib + 22 kontrak lulus, `npx tsc --noEmit` bersih, `npm test` 30 lulus, `npm run build` lulus.
 
 ## Arah yang ditetapkan pemilik
 

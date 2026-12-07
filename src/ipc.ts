@@ -1,7 +1,9 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   EncoderMode,
+  FixtureProfile,
   FrameSnapshot,
+  RecordMode,
   ShapeParams,
 } from "./types";
 
@@ -25,15 +27,34 @@ export const commands = {
   setGroup: (group: number) =>
     invoke<FrameSnapshot>("set_group", { group }),
 
-  setPage: (page: number) => invoke<FrameSnapshot>("set_page", { page }),
+  setPage: (page: number) =>
+    invoke<FrameSnapshot>("set_page", { page }),
 
-  setBank: (bank: number) => invoke<FrameSnapshot>("set_bank", { bank }),
+  setPageCount: (pageCount: number) =>
+    invoke<FrameSnapshot>("set_page_count", { pageCount }),
+
+  setBank: (bank: number) =>
+    invoke<FrameSnapshot>("set_bank", { bank }),
 
   setFader: (attribute: string, value: number) =>
     invoke<FrameSnapshot>("set_fader", { attribute, value }),
 
+  setRecordMode: (mode: RecordMode) =>
+    invoke<FrameSnapshot>("set_record_mode", { mode }),
+
+  applyPatch: (slot: number, profileId: string, start: number) =>
+    invoke<FrameSnapshot>("apply_patch", { slot, profileId, start }),
+
+  clearPatch: (slot: number) =>
+    invoke<FrameSnapshot>("clear_patch", { slot }),
+
+  listProfiles: () => invoke<FixtureProfile[]>("list_profiles"),
+
   setPlayback: (slot: number, value: number) =>
     invoke<FrameSnapshot>("set_playback", { slot, value }),
+
+  setFlash: (slot: number, active: boolean) =>
+    invoke<FrameSnapshot>("set_flash", { slot, active }),
 
   consoleAction: (action: string, slot?: number, source?: number) =>
     invoke<FrameSnapshot>("console_action", {
@@ -48,11 +69,27 @@ export const commands = {
   setEncoderMode: (mode: EncoderMode) =>
     invoke<FrameSnapshot>("set_encoder", { axis: "a", delta: 0, mode }),
 
-  setShape: (kind: string, params: ShapeParams) =>
-    invoke<FrameSnapshot>("set_shape", { kind, params }),
+  setShape: (kind: string, params: ShapeParams, shapeId?: number) =>
+    invoke<FrameSnapshot>("set_shape", {
+      kind,
+      params,
+      shapeId: shapeId ?? null,
+    }),
 
-  shapePlay: (active: boolean) =>
-    invoke<FrameSnapshot>("shape_play", { active }),
+  addShape: (kind: string, params: ShapeParams) =>
+    invoke<FrameSnapshot>("add_shape", { kind, params }),
+
+  selectShape: (shapeId: number) =>
+    invoke<FrameSnapshot>("select_shape", { shapeId }),
+
+  deleteShape: (shapeId: number) =>
+    invoke<FrameSnapshot>("delete_shape", { shapeId }),
+
+  shapePlay: (active: boolean, shapeId?: number) =>
+    invoke<FrameSnapshot>("shape_play", {
+      active,
+      shapeId: shapeId ?? null,
+    }),
 
   setBlackout: (active: boolean) =>
     invoke<FrameSnapshot>("set_blackout", { active }),

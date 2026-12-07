@@ -9,21 +9,50 @@ pub enum EncoderMode {
     Ultra,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Interleave {
+    #[default]
     None,
     Even,
     Odd,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ShapeDirection {
+    #[default]
     Left,
     Right,
     Bounce,
     Cross,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RecordMode {
+    /// Semua kanal fixture yang berubah ikut direkam.
+    Fixture,
+    /// Hanya kanal yang tersentuh programmer yang direkam.
+    #[default]
+    Channel,
+}
+
+impl RecordMode {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Fixture => "fixture",
+            Self::Channel => "channel",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "fixture" | "by-fixture" => Some(Self::Fixture),
+            "channel" | "by-channel" => Some(Self::Channel),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -61,6 +90,7 @@ pub struct FixtureSnapshot {
     pub id: String,
     pub label: String,
     pub selected: bool,
+    pub patched: bool,
     pub pan: f64,
     pub tilt: f64,
     pub dimmer: f64,
@@ -82,23 +112,66 @@ pub struct OutputStatus {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PatchedFixture {
+    pub slot: u8,
+    pub label: String,
+    pub patched: bool,
+    pub profile_id: String,
+    pub profile_name: String,
+    pub footprint: u16,
+    pub start: u16,
+    pub end: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChannelRow {
+    pub channel: u16,
+    pub address: u16,
+    pub name: String,
+    pub kind: String,
+    pub value: u8,
+    pub edited: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ShapeSnapshot {
+    pub id: u8,
+    pub kind: String,
+    pub params: ShapeParams,
+    pub playing: bool,
+    pub targets: Vec<u8>,
+    pub owner: String,
+    pub selected: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FrameSnapshot {
     pub frame_id: u64,
     pub fixtures: Vec<FixtureSnapshot>,
     pub dmx: Vec<u8>,
     pub output: OutputStatus,
+    pub page_count: u8,
     pub active_page: u8,
     pub channel_bank: u8,
     pub active_group: u8,
     pub encoder_mode: EncoderMode,
-    pub shape_kind: String,
-    pub shape_playing: bool,
     pub master: u16,
-    pub shape_params: ShapeParams,
-    pub playback_levels: [u16; 16],
-    pub recorded_slots: [bool; 16],
+    pub playback_levels: Vec<u16>,
+    pub recorded_slots: Vec<bool>,
+    pub playback_kinds: Vec<String>,
     pub programmer_active: bool,
-    pub channel_values: [u8; 32],
+    pub channel_values: Vec<u8>,
+    pub patches: Vec<PatchedFixture>,
+    pub channel_rows: Vec<ChannelRow>,
+    pub record_mode: String,
+    pub shapes: Vec<ShapeSnapshot>,
+    pub selected_shape: Option<u8>,
+    pub fader_labels: Vec<String>,
+    pub fader_values: Vec<u8>,
+    pub fader_edits: Vec<bool>,
 }
 
 #[derive(Clone, Debug)]

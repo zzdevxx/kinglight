@@ -1,11 +1,12 @@
 use std::collections::HashSet;
 
 use kinglight_lib::engine::{
-    shape_values_for, validate_shape_params, Engine, EngineState, SHAPE_KINDS, validate_shape_kind,
+    shape_values_for, validate_shape_kind, validate_shape_params, Engine, EngineState, SHAPE_KINDS,
 };
 use kinglight_lib::model::{
-    EncoderMode, Interleave, OutputStatusCore, ShapeDirection, ShapeParams,
+    EncoderMode, Interleave, OutputStatusCore, RecordMode, ShapeDirection, ShapeParams,
 };
+use kinglight_lib::profile::{find_profile, MH19_ID, PAR8_ID};
 use kinglight_lib::storage::{validate_document, ShowDocument};
 
 fn output() -> OutputStatusCore {
@@ -32,54 +33,48 @@ fn params(speed: f64) -> ShapeParams {
     }
 }
 
-fn edit_two_fixture_cue(engine: &Engine) {
-    act(&engine, |state| state.toggle_fixture(1));
-    act(&engine, |state| state.set_fader_attribute("ch1", 40_000));
-    act(&engine, |state| state.set_fader_attribute("ch2", 12_000));
-    act(&engine, |state| state.set_fader_attribute("ch6", 50_000));
-    act(&engine, |state| state.toggle_fixture(1));
-
-    act(&engine, |state| state.toggle_fixture(2));
-    act(&engine, |state| state.set_fader_attribute("ch1", 20_000));
-    act(&engine, |state| state.set_fader_attribute("ch2", 50_000));
-    act(&engine, |state| state.set_fader_attribute("ch6", 10_000));
-    act(&engine, |state| state.toggle_fixture(2));
+fn selected_and_edited(engine: &Engine) {
+    act(engine, |state| state.toggle_fixture(1));
+    act(engine, |state| state.set_channel_fader(3, 123));
+    act(engine, |state| state.set_channel_fader(8, 60));
 }
 
 #[test]
-fn startup_has_fan_first_twelve_dark_tail_and_no_selection() {
+fn startup_has_twelve_patched_fan_and_four_unpatched_tail() {
     let frame = Engine::new().snapshot(&output());
     assert_eq!(frame.fixtures.len(), 16);
     assert_eq!(frame.master, u16::MAX);
-    assert_eq!(frame.shape_params, ShapeParams::default());
-    assert_eq!(frame.shape_params.bpm, Some(6.0));
-    assert!((frame.shape_params.size - 25.0 / 255.0).abs() < 1e-9);
-    assert_eq!(frame.shape_params.spread, 1.0);
-    assert_eq!(frame.shape_params.repeat, 8);
-    assert_eq!(frame.shape_params.amplitude, 0.5);
-    assert_eq!(frame.playback_levels, [0u16; 16]);
-    assert_eq!(frame.recorded_slots, [false; 16]);
+    assert_eq!(frame.page_count, 5);
+    assert_eq!(frame.playback_levels, vec![0u16; 16]);
+    assert_eq!(frame.recorded_slots, vec![false; 16]);
     assert!(!frame.programmer_active);
     assert!(!frame.output.armed);
-    assert!(!frame.shape_playing);
     assert_eq!(frame.channel_values.len(), 32);
+    assert_eq!(frame.fader_labels.len(), 16);
+    assert_eq!(frame.fader_values.len(), 16);
+    let shapes = &frame.shapes;
+    assert_eq!(shapes.len(), 1);
+    assert_eq!(shapes[0].kind, "Circle");
+    assert_eq!(shapes[0].params.bpm, Some(6.0));
+    assert!(!shapes[0].playing);
 
-    let pans: Vec<f64> = frame.fixtures[..12]
-        .iter()
-        .map(|fixture| fixture.pan)
-        .collect();
-    assert!(pans.windows(2).all(|pair| pair[0] < pair[1]));
-    assert!((pans[0] - 0.08).abs() < 0.01);
-    assert!((pans[11] - 0.92).abs() < 0.01);
     for fixture in &frame.fixtures[..12] {
+        assert!(fixture.patched);
         assert!(fixture.dimmer > 0.99);
-        assert!((fixture.tilt - 0.5).abs() < 0.01);
+        assert!(fixture.pan > 0.05 && fixture.pan < 0.95);
         assert_eq!(fixture.color, [1.0, 1.0, 1.0]);
     }
     for fixture in &frame.fixtures[12..] {
+        assert!(!fixture.patched);
         assert_eq!(fixture.dimmer, 0.0);
-        assert!((fixture.pan - 0.5).abs() < 0.01);
     }
+    let patch = &frame.patches;
+    assert_eq!(patch.len(), 16);
+    assert_eq!(patch[0].footprint, 19);
+    assert_eq!(patch[0].start, 1);
+    assert_eq!(patch[11].end, 228);
+    assert!(patch[..12].iter().all(|item| item.patched));
+    assert!(patch[12..].iter().all(|item| !item.patched));
     assert!(frame.fixtures.iter().all(|fixture| !fixture.selected));
 }
 
@@ -90,23 +85,21 @@ fn console_action_rejects_unknown_actions_and_out_of_range_slots() {
     assert!(state.console_action("record", Some(0), None).is_err());
     assert!(state.console_action("record", Some(17), None).is_err());
     assert!(state.console_action("include", None, None).is_err());
-    assert!(state
-        .console_action("copy", Some(2), Some(0))
-        .is_err());
-    assert!(state
-        .console_action("move", Some(2), Some(17))
-        .is_err());
+    assert!(state.console_action("copy", Some(2), Some(0)).is_err());
+    assert!(state.console_action("move", Some(2), Some(17)).is_err());
     assert!(state.console_action("copy", Some(2), None).is_err());
+    assert!(state.console_action("off", Some(2), None).is_ok());
 }
 
 #[test]
-fn console_actions_record_include_copy_move_delete_and_clear() {
+fn record_include_copy_move_delete_and_clear_keep_slot_integrity() {
     let engine = Engine::new();
-    act(&engine, |state| state.toggle_fixture(1));
-    act(&engine, |state| state.set_fader_attribute("ch1", 40_000));
+    selected_and_edited(&engine);
     let edited = engine.snapshot(&output());
     assert!(edited.programmer_active);
-    assert_eq!(edited.channel_values[0], (40_000 >> 8) as u8);
+    assert_eq!(edited.fixtures[0].dimmer, 123.0 / 255.0);
+    assert_eq!(edited.channel_values[2], 123);
+    assert!(edited.fader_edits[2]);
 
     act(&engine, |state| state.console_action("record", Some(3), None));
     let recorded = engine.snapshot(&output());
@@ -116,12 +109,12 @@ fn console_actions_record_include_copy_move_delete_and_clear() {
     let cleared = engine.snapshot(&output());
     assert!(!cleared.programmer_active);
     assert!(cleared.fixtures.iter().all(|fixture| !fixture.selected));
-    assert!((cleared.fixtures[0].dimmer - 1.0).abs() < 0.01);
 
     act(&engine, |state| state.console_action("include", Some(3), None));
+    act(&engine, |state| state.toggle_fixture(1));
     let included = engine.snapshot(&output());
     assert!(included.programmer_active);
-    assert!((included.fixtures[0].dimmer * 65_535.0 - 40_000.0).abs() < 2.0);
+    assert_eq!(included.channel_values[2], 123);
 
     act(&engine, |state| state.console_action("copy", Some(4), Some(3)));
     act(&engine, |state| state.console_action("move", Some(5), Some(4)));
@@ -136,146 +129,156 @@ fn console_actions_record_include_copy_move_delete_and_clear() {
 }
 
 #[test]
-fn record_and_include_restore_distinct_fixture_cues() {
+fn record_by_channel_only_replays_touched_channels() {
     let engine = Engine::new();
-    edit_two_fixture_cue(&engine);
-    let before = engine.snapshot(&output());
-    assert_ne!(before.fixtures[0].dimmer, before.fixtures[1].dimmer);
-    assert_ne!(before.fixtures[0].pan, before.fixtures[1].pan);
-    assert_ne!(before.fixtures[0].color[0], before.fixtures[1].color[0]);
-
-    act(&engine, |state| state.console_action("record", Some(3), None));
+    act(&engine, |state| {
+        state.set_record_mode(RecordMode::Channel);
+        Ok(())
+    });
+    selected_and_edited(&engine);
+    act(&engine, |state| state.console_action("record", Some(1), None));
+    let recorded = engine.snapshot(&output());
+    assert_eq!(recorded.playback_kinds[0], "scene");
     act(&engine, |state| state.console_action("clear", None, None));
-    act(&engine, |state| state.console_action("include", Some(3), None));
-    let restored = engine.snapshot(&output());
-
-    assert_eq!(restored.dmx, before.dmx);
-    assert_eq!(restored.channel_values, before.channel_values);
-    assert_eq!(restored.fixtures[0].dimmer, before.fixtures[0].dimmer);
-    assert_eq!(restored.fixtures[1].dimmer, before.fixtures[1].dimmer);
-    assert_eq!(restored.fixtures[0].pan, before.fixtures[0].pan);
-    assert_eq!(restored.fixtures[1].pan, before.fixtures[1].pan);
-    assert_eq!(restored.fixtures[0].color[0], before.fixtures[0].color[0]);
-    assert_eq!(restored.fixtures[1].color[0], before.fixtures[1].color[0]);
-}
-
-#[test]
-fn playback_full_frame_preserves_distinct_fixture_cues() {
-    let engine = Engine::new();
-    edit_two_fixture_cue(&engine);
-    let before = engine.snapshot(&output());
-    act(&engine, |state| state.console_action("record", Some(3), None));
-    act(&engine, |state| state.console_action("clear", None, None));
-    act(&engine, |state| state.set_playback(3, u16::MAX));
+    act(&engine, |state| state.set_playback(1, u16::MAX));
 
     let active = engine.snapshot(&output());
-    assert!(active.output.playing);
-    assert_eq!(active.dmx, before.dmx);
-    assert_eq!(active.channel_values, before.channel_values);
-    assert_ne!(active.fixtures[0].dimmer, active.fixtures[1].dimmer);
-    assert_ne!(active.fixtures[0].pan, active.fixtures[1].pan);
-    assert_ne!(active.fixtures[0].color[0], active.fixtures[1].color[0]);
-}
-
-#[test]
-fn showfile_cue_roundtrip_retains_per_fixture_values() {
-    let engine = Engine::new();
-    edit_two_fixture_cue(&engine);
-    let before = engine.snapshot(&output());
-    act(&engine, |state| state.console_action("record", Some(3), None));
-
-    let document = engine.document();
-    let cue = &document.pages[0][2];
-    let fixtures = cue.fixtures.as_ref().expect("cue stores per-fixture values");
-    assert_eq!(fixtures.len(), 16);
-    assert_ne!(fixtures[0].values, fixtures[1].values);
-
-    let mut json = serde_json::to_value(&document).unwrap();
-    json.as_object_mut()
-        .unwrap()
-        .remove("programmer");
-    let loaded: ShowDocument = serde_json::from_value(json).unwrap();
-    let restored = Engine::new();
-    restored.replace_show(&loaded).expect("show replaces state");
-    act(&restored, |state| state.console_action("include", Some(3), None));
-    let after = restored.snapshot(&output());
-    assert_eq!(after.dmx, before.dmx);
-    assert_eq!(after.channel_values, before.channel_values);
-    assert_ne!(after.fixtures[0].pan, after.fixtures[1].pan);
-    assert_ne!(after.fixtures[0].color[0], after.fixtures[1].color[0]);
-}
-
-#[test]
-fn select_all_locate_and_group_resets_are_consistent() {
-    let engine = Engine::new();
-    act(&engine, |state| state.set_group(2));
-    assert_eq!(engine.snapshot(&output()).active_group, 2);
-    act(&engine, |state| state.toggle_fixture(1));
-    let toggled = engine.snapshot(&output());
-    assert_eq!(toggled.active_group, 0);
-    assert!(toggled.fixtures[0].selected);
-    assert!(toggled.fixtures[5..9].iter().all(|fixture| !fixture.selected));
-
-    act(&engine, |state| state.console_action("select_all", None, None));
-    assert!(engine
-        .snapshot(&output())
-        .fixtures
-        .iter()
-        .all(|fixture| fixture.selected));
-
-    act(&engine, |state| state.console_action("clear", None, None));
-    act(&engine, |state| state.console_action("locate", None, None));
-    let located = engine.snapshot(&output());
-    assert!(located.programmer_active);
-    assert!(located.fixtures.iter().all(|fixture| fixture.dimmer > 0.99));
-}
-
-#[test]
-fn playback_fader_activates_recorded_scene_and_reports_level() {
-    let engine = Engine::new();
-    act(&engine, |state| state.toggle_fixture(1));
-    act(&engine, |state| state.set_fader_attribute("ch1", 40_000));
-    act(&engine, |state| state.console_action("record", Some(3), None));
-    act(&engine, |state| state.console_action("clear", None, None));
-
-    act(&engine, |state| state.set_playback(3, 32_768));
-    let active = engine.snapshot(&output());
-    assert_eq!(active.playback_levels[2], 32_768);
-    assert!(active.output.playing);
-    assert!((active.fixtures[0].dimmer * 65_535.0 - 20_000.0).abs() < 100.0);
-
-    assert!(engine
-        .mutate(&output(), |state| state.set_playback(0, 1_000))
-        .is_err());
-    assert!(engine
-        .mutate(&output(), |state| state.set_playback(17, 1_000))
-        .is_err());
-
-    act(&engine, |state| Ok(state.set_playing(false)));
+    assert_eq!(active.fixtures[0].dimmer, 123.0 / 255.0);
+    assert_eq!(active.fixtures[0].color[0], 60.0 / 255.0);
+    // Kanal yang tidak tersentuh tetap memakai nilai dasar fixture.
+    assert_eq!(active.fixtures[0].color[1], 1.0);
+    act(&engine, |state| state.set_playback(1, 0));
     let stopped = engine.snapshot(&output());
-    assert!((stopped.fixtures[0].dimmer - 1.0).abs() < 0.01);
+    assert_eq!(stopped.fixtures[0].dimmer, 1.0);
 }
 
 #[test]
-fn channel_faders_follow_selected_fixture_footprint() {
+fn record_by_fixture_replays_every_channel_of_changed_fixture() {
+    let engine = Engine::new();
+    act(&engine, |state| {
+        state.set_record_mode(RecordMode::Fixture);
+        Ok(())
+    });
+    selected_and_edited(&engine);
+    act(&engine, |state| state.console_action("record", Some(1), None));
+    act(&engine, |state| state.console_action("clear", None, None));
+
+    // Ubah programmer sesudah record: scene harus memutar nilai tersimpan.
+    act(&engine, |state| state.toggle_fixture(1));
+    act(&engine, |state| state.set_channel_fader(8, 255));
+    act(&engine, |state| state.console_action("clear", None, None));
+    act(&engine, |state| state.set_playback(1, u16::MAX));
+    let active = engine.snapshot(&output());
+    assert_eq!(active.fixtures[0].color[0], 60.0 / 255.0);
+}
+
+#[test]
+fn merge_keeps_old_channels_and_replace_overwrites_them() {
+    let engine = Engine::new();
+    act(&engine, |state| {
+        state.set_record_mode(RecordMode::Channel);
+        Ok(())
+    });
+    act(&engine, |state| state.toggle_fixture(1));
+    act(&engine, |state| state.set_channel_fader(3, 100));
+    act(&engine, |state| state.console_action("record", Some(1), None));
+    act(&engine, |state| state.console_action("clear", None, None));
+
+    act(&engine, |state| state.toggle_fixture(1));
+    act(&engine, |state| state.set_channel_fader(8, 200));
+    act(&engine, |state| state.console_action("merge", Some(1), None));
+    act(&engine, |state| state.console_action("clear", None, None));
+    act(&engine, |state| state.set_playback(1, u16::MAX));
+    let merged = engine.snapshot(&output());
+    assert_eq!(merged.fixtures[0].dimmer, 100.0 / 255.0);
+    assert_eq!(merged.fixtures[0].color[0], 200.0 / 255.0);
+
+    act(&engine, |state| state.set_playback(1, 0));
+    act(&engine, |state| state.toggle_fixture(1));
+    act(&engine, |state| state.set_channel_fader(8, 30));
+    act(&engine, |state| state.console_action("replace", Some(1), None));
+    act(&engine, |state| state.console_action("clear", None, None));
+    act(&engine, |state| state.set_playback(1, u16::MAX));
+    let replaced = engine.snapshot(&output());
+    assert_eq!(replaced.fixtures[0].color[0], 30.0 / 255.0);
+    assert_eq!(replaced.fixtures[0].dimmer, 1.0);
+}
+
+#[test]
+fn patch_changes_dmx_range_and_rejects_overlap() {
+    let engine = Engine::new();
+    act(&engine, |state| state.clear_patch(1));
+    let cleared = engine.snapshot(&output());
+    assert!(!cleared.patches[0].patched);
+
+    for slot in 2..=16u8 {
+        act(&engine, |state| state.clear_patch(slot));
+    }
+    assert!(engine
+        .mutate(&output(), |state| state.apply_patch(1, MH19_ID, 210))
+        .is_ok());
+    act(&engine, |state| state.toggle_fixture(1));
+    let patched = engine.snapshot(&output());
+    assert_eq!(patched.patches[0].start, 210);
+    assert_eq!(patched.patches[0].end, 228);
+    assert_eq!(patched.patches[0].footprint, 19);
+    assert_eq!(patched.channel_rows[0].address, 210);
+    assert_eq!(patched.channel_rows[0].name, "Color");
+
+    assert!(engine
+        .mutate(&output(), |state| state.apply_patch(2, MH19_ID, 210))
+        .is_err());
+    assert!(engine
+        .mutate(&output(), |state| state.apply_patch(1, MH19_ID, 240))
+        .is_err());
+    assert!(engine
+        .mutate(&output(), |state| state.apply_patch(1, "tidak-ada", 1))
+        .is_err());
+
+    assert!(engine
+        .mutate(&output(), |state| state.apply_patch(2, PAR8_ID, 300))
+        .is_err());
+    assert!(engine
+        .mutate(&output(), |state| state.apply_patch(2, PAR8_ID, 240))
+        .is_ok());
+    let eight = engine.snapshot(&output());
+    assert_eq!(eight.patches[1].footprint, 8);
+    assert_eq!(eight.patches[1].end, 247);
+}
+
+#[test]
+fn channel_faders_follow_patched_footprint() {
     let engine = Engine::new();
     act(&engine, |state| state.toggle_fixture(3));
-    act(&engine, |state| state.set_fader_attribute("ch1", 65_535));
-    act(&engine, |state| state.set_fader_attribute("ch2", 65_535));
+    act(&engine, |state| state.set_channel_fader(3, 255));
+    act(&engine, |state| state.set_channel_fader(4, 255));
     let frame = engine.snapshot(&output());
     assert!((frame.fixtures[2].dimmer - 1.0).abs() < 0.01);
     assert!(frame.fixtures[2].pan > 0.99);
-    assert_eq!(frame.channel_values[0], u8::MAX);
-    assert_eq!(frame.channel_values[1], u8::MAX);
+    assert_eq!(frame.channel_values[2], u8::MAX);
+    assert_eq!(frame.channel_values[3], u8::MAX);
 
-    for attribute in ["ch9", "ch16", "ch33"] {
+    for channel in [33u16, 0] {
         assert!(engine
-            .mutate(&output(), |state| state.set_fader_attribute(attribute, 1_000))
+            .mutate(&output(), |state| state.set_channel_fader(channel, 1_000))
             .is_err());
     }
     assert!(engine
-        .mutate(&output(), |state| state.set_fader_attribute("ch1", 1_000))
+        .mutate(&output(), |state| state.set_channel_fader(19, 100))
         .is_ok());
+    assert!(engine
+        .mutate(&output(), |state| state.set_channel_fader(20, 100))
+        .is_err());
+}
+
+#[test]
+fn unpatched_fixture_rejects_channel_writes() {
+    let engine = Engine::new();
+    act(&engine, |state| state.clear_patch(16));
+    act(&engine, |state| state.toggle_fixture(16));
+    assert!(engine
+        .mutate(&output(), |state| state.set_channel_fader(3, 10))
+        .is_err());
 }
 
 #[test]
@@ -319,7 +322,7 @@ fn encoder_mode_only_does_not_touch_programmer_or_shape_motion() {
 }
 
 #[test]
-fn shape_kinds_include_three_new_categories_with_real_effects() {
+fn shape_kinds_cover_four_categories_with_real_effects() {
     assert_eq!(SHAPE_KINDS.len(), 11);
     for kind in ["Dimmer", "RGB", "Color"] {
         assert!(validate_shape_kind(kind).is_ok());
@@ -331,17 +334,17 @@ fn shape_kinds_include_three_new_categories_with_real_effects() {
     act(&engine, |state| state.apply_shape("Dimmer", params(1.0)));
     act(&engine, |state| Ok(state.shape_play(true)));
     let dimmer = engine.snapshot(&output());
-    assert!(dimmer.shape_playing);
-    assert_ne!(dimmer.dmx[0], base.dmx[0]);
+    assert!(dimmer.shapes[0].playing);
+    assert_ne!(dimmer.dmx[2], base.dmx[2]);
     assert!(dimmer.fixtures[0].dimmer < 1.0);
 
     act(&engine, |state| state.apply_shape("RGB", params(1.0)));
     let rgb = engine.snapshot(&output());
-    assert_ne!(rgb.dmx[5], dimmer.dmx[5]);
+    assert_ne!(rgb.dmx[7], dimmer.dmx[7]);
 
     act(&engine, |state| state.apply_shape("Color", params(1.0)));
     let color = engine.snapshot(&output());
-    assert_ne!(color.dmx[5], rgb.dmx[5]);
+    assert_ne!(color.dmx[7], rgb.dmx[7]);
 }
 
 #[test]
@@ -356,13 +359,41 @@ fn shape_parameter_edits_keep_phase_and_kind_change_resets_it() {
     act(&engine, |state| state.apply_shape("Circle", params(2.0)));
     let after_params = engine.snapshot(&output());
     assert_eq!(engine.shape_phase_ms(), before_phase);
-    assert_eq!(after_params.shape_kind, "Circle");
-    assert_eq!(after_params.shape_params.speed, 2.0);
+    assert_eq!(after_params.shapes[0].kind, "Circle");
+    assert_eq!(after_params.shapes[0].params.speed, 2.0);
 
     act(&engine, |state| state.apply_shape("Figure8", params(2.0)));
     let after_kind = engine.snapshot(&output());
     assert_eq!(engine.shape_phase_ms(), 0);
     assert_ne!(after_kind.dmx[..128], before.dmx[..128]);
+}
+
+#[test]
+fn up_to_ten_shapes_run_in_parallel_with_independent_phase() {
+    let engine = Engine::new();
+    for _ in 0..9 {
+        act(&engine, |state| {
+            state.add_shape("PanSwing", params(1.0)).map(|_| ())
+        });
+    }
+    let full = engine.snapshot(&output());
+    assert_eq!(full.shapes.len(), 10);
+    assert!(full.shapes.iter().all(|shape| !shape.playing));
+
+    assert!(engine
+        .mutate(&output(), |state| state.add_shape("Dimmer", params(1.0)).map(|_| ()))
+        .is_err());
+
+    act(&engine, |state| state.shape_play_id(1, true).map_err(|error| error));
+    act(&engine, |state| state.shape_play_id(2, true));
+    engine.advance(250);
+    assert_ne!(engine.shape_phase_for(1), 0);
+    assert_eq!(engine.shape_phase_for(1), engine.shape_phase_for(2));
+
+    act(&engine, |state| state.delete_shape(2));
+    let trimmed = engine.snapshot(&output());
+    assert_eq!(trimmed.shapes.len(), 9);
+    assert!(trimmed.shapes.iter().all(|shape| shape.id != 2));
 }
 
 #[test]
@@ -401,7 +432,7 @@ fn spread_distributes_phase_and_repeat_does_not_change_temporal_rate() {
 }
 
 #[test]
-fn circle_two_way_distributes_180_degree_spread_without_changing_bpm() {
+fn circle_two_way_distributes_spread_without_changing_bpm() {
     let mut video = params(1.0);
     video.bpm = Some(6.0);
     video.size = 25.0 / 255.0;
@@ -447,7 +478,8 @@ fn repeat_zero_is_accepted_and_produces_finite_output() {
     act(&engine, |state| Ok(state.shape_play(true)));
     engine.advance(250);
     let frame = engine.snapshot(&output());
-    assert_eq!(frame.shape_params.repeat, 0);
+    let stored = &frame.shapes[0];
+    assert_eq!(stored.params.repeat, 0);
     assert_eq!(frame.dmx.len(), 512);
     assert!(!frame.programmer_active);
 }
@@ -459,76 +491,98 @@ fn shape_targets_are_captured_from_selection_at_start() {
     act(&engine, |state| state.apply_shape("PanSwing", params(1.0)));
     act(&engine, |state| Ok(state.shape_play(true)));
     let before = engine.snapshot(&output());
+    assert_eq!(before.shapes[0].targets, vec![1]);
     act(&engine, |state| state.toggle_fixture(2));
     engine.advance(250);
     let after = engine.snapshot(&output());
-
     assert_ne!(after.fixtures[0].pan, before.fixtures[0].pan);
     assert_eq!(after.fixtures[1].pan, before.fixtures[1].pan);
 }
 
 #[test]
-fn showfile_roundtrip_and_old_schema_defaults_preserve_programmer_and_scenes() {
+fn flash_sets_and_restores_playback_level() {
     let engine = Engine::new();
-    act(&engine, |state| state.toggle_fixture(1));
-    act(&engine, |state| state.set_fader_attribute("ch1", 50_000));
+    selected_and_edited(&engine);
+    act(&engine, |state| state.console_action("record", Some(2), None));
+    act(&engine, |state| state.console_action("clear", None, None));
+
+    assert!(engine
+        .mutate(&output(), |state| state.set_flash(2, true))
+        .is_ok());
+    let flashed = engine.snapshot(&output());
+    assert_eq!(flashed.playback_levels[1], u16::MAX);
+    assert!(flashed.output.playing);
+
+    act(&engine, |state| state.set_flash(2, false));
+    let released = engine.snapshot(&output());
+    assert_eq!(released.playback_levels[1], 0);
+    assert!(engine
+        .mutate(&output(), |state| state.set_flash(3, true))
+        .is_err());
+}
+
+#[test]
+fn showfile_roundtrip_preserves_patch_scene_shapes_and_record_mode() {
+    let engine = Engine::new();
+    act(&engine, |state| {
+        state.set_record_mode(RecordMode::Fixture);
+        Ok(())
+    });
+    selected_and_edited(&engine);
     act(&engine, |state| state.console_action("record", Some(6), None));
-    act(&engine, |state| state.set_playback(6, 20_000));
+    act(&engine, |state| {
+        state.add_shape("Dimmer", params(2.0)).map(|_| ())
+    });
+    act(&engine, |state| state.shape_play_id(2, true));
 
     let document = engine.document();
-    assert_eq!(document.schema_version, 1);
+    assert_eq!(document.schema_version, 2);
     assert!(validate_document(&document).is_ok());
-    let saved = document
-        .recorded_slots
-        .as_ref()
-        .expect("recorded slots are saved");
-    assert!(saved[0][5]);
-    assert_eq!(
-        document.playback_levels.as_ref().unwrap()[0][5],
-        20_000
-    );
-    assert!(document.programmer.as_ref().unwrap()[0]
-        .values
-        .iter()
-        .any(Option::is_some));
+    assert_eq!(document.page_count, 5);
+    assert_eq!(document.shapes.len(), 2);
+    assert_eq!(document.record_mode.as_deref(), Some("fixture"));
+    assert!(document.recorded_slots.as_ref().unwrap()[0][5]);
+    assert!(document.fixtures[0].values.len() == 19);
 
-    let mut json = serde_json::to_value(&document).unwrap();
-    json.as_object_mut()
-        .unwrap()
-        .remove("programmer");
-    json.as_object_mut()
-        .unwrap()
-        .remove("recordedSlots");
-    json.as_object_mut()
-        .unwrap()
-        .remove("playbackLevels");
-    for page in json
-        .as_object_mut()
-        .unwrap()
-        .get_mut("pages")
-        .unwrap()
-        .as_array_mut()
-        .unwrap()
-    {
-        for slot in page.as_array_mut().unwrap() {
-            slot.as_object_mut().unwrap().remove("fixtures");
-        }
-    }
-    let old: ShowDocument = serde_json::from_value(json).unwrap();
-    assert!(validate_document(&old).is_ok());
-    assert!(old.programmer.is_none());
-    assert!(old.recorded_slots.is_none());
-    assert!(old.playback_levels.is_none());
-    assert!(old.pages.iter().flatten().all(|slot| slot.fixtures.is_none()));
+    let json = serde_json::to_string(&document).unwrap();
+    let loaded: ShowDocument = serde_json::from_str(&json).unwrap();
+    assert!(validate_document(&loaded).is_ok());
+    let restored = Engine::new();
+    restored.replace_show(&loaded).expect("show replaces state");
+    let frame = restored.snapshot(&output());
+    assert_eq!(frame.record_mode, "fixture");
+    assert_eq!(frame.shapes.len(), 2);
+    assert_eq!(frame.patches[0].footprint, 19);
+    assert!(frame.recorded_slots[5]);
+}
 
-    let restored = EngineState::replace_from_document(&old).expect("old show loads");
-    let restored_engine = Engine::new();
-    restored_engine
-        .replace_show(&old)
-        .expect("old show replaces state");
-    let frame = restored_engine.snapshot(&output());
-    assert!(!frame.programmer_active);
-    assert_eq!(frame.playback_levels, [0u16; 16]);
-    assert_eq!(frame.recorded_slots, [false; 16]);
-    drop(restored);
+#[test]
+fn six_page_show_and_five_page_show_are_both_valid() {
+    let engine = Engine::new();
+    act(&engine, |state| state.set_page_count(6).map(|_| ()));
+    let six = engine.snapshot(&output());
+    assert_eq!(six.page_count, 6);
+    assert_eq!(six.playback_levels.len(), 16);
+    assert!(engine
+        .mutate(&output(), |state| state.set_page(6))
+        .is_ok());
+
+    let document = engine.document();
+    assert!(validate_document(&document).is_ok());
+    let restored = Engine::new();
+    restored.replace_show(&document).unwrap();
+    assert_eq!(restored.snapshot(&output()).page_count, 6);
+
+    assert!(engine
+        .mutate(&output(), |state| state.set_page_count(4).map(|_| ()))
+        .is_err());
+}
+
+#[test]
+fn profile_catalog_lookup_is_stable() {
+    let head = find_profile(MH19_ID).expect("MH19 ada");
+    assert_eq!(head.footprint(), 19);
+    let par = find_profile(PAR8_ID).expect("PAR8 ada");
+    assert_eq!(par.footprint(), 8);
+    assert!(find_profile("tidak-ada").is_none());
 }

@@ -1,6 +1,19 @@
 # Progres Kinglight
 
-Diperbarui: 2026-11-30.
+Diperbarui: 2026-12-08.
+
+## Progres v0.3.0 (belum dirilis)
+
+Perubahan engine dan UI pada sesi ini: profil fixture bawaan (MH19 19CH, PAR 8CH, Generic 16CH, Generic 32CH), patch per fixture dengan validasi rentang 1..256 tanpa tumpang tindih, engine nilai per kanal dengan resolusi HTP/LTP, record by channel dan by fixture, merge/replace slot, sampai 10 shape paralel dengan fase independen, flash slot, pageCount 5 atau 6, dan format show schema v2 dengan migrasi otomatis dari schema v1.
+
+| Pengujian (sesi v0.3.0) | Hasil teramati |
+|---|---|
+| `cargo test --manifest-path src-tauri/Cargo.toml` | 26 tes lib + 22 tes kontrak native lulus; 0 gagal |
+| `npx tsc --noEmit` | Lulus tanpa error tipe |
+| `npm test` | 30 tes Vitest lulus (2 file tes); 0 gagal |
+| `npm run build` | TypeScript dan Vite production build lulus |
+
+Batas v0.3.0: chase dan fade time belum tersedia (rencana v0.4.0). Art-Net hanya teruji ke receiver loopback; node fisik belum teruji.
 
 ## Progres pasca-v0.2.0 (commit d1f7fd9)
 

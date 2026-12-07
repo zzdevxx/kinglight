@@ -4,7 +4,7 @@ export type ConsoleMode = "fixture" | "playback";
 
 export const MASTER_ATTRIBUTE = "master";
 export const FADER_COUNT = 16;
-export const MAX_FIXTURE_CHANNEL = 8;
+export const MAX_FIXTURE_CHANNEL = 32;
 export const SLOT_NUMBERS = Array.from({ length: FADER_COUNT }, (_, index) => index + 1);
 
 export interface FaderDefinition {
@@ -15,17 +15,6 @@ export interface FaderDefinition {
   channel: number | null;
   slot: number | null;
   disabled: boolean;
-}
-
-export function formatFixtureChannelButton(
-  slot: number | null,
-  definition: FaderDefinition,
-): string {
-  if (definition.channel === null) return definition.label;
-  if (definition.disabled || slot === null || !Number.isFinite(slot)) return "-";
-  const safeSlot = Math.round(clamp(slot, 1, 16));
-  const address = (safeSlot - 1) * MAX_FIXTURE_CHANNEL + definition.channel;
-  return String(Math.round(clamp(address, 1, 512))).padStart(3, "0");
 }
 
 export function faderDefinitions(
@@ -40,15 +29,14 @@ export function faderDefinitions(
   return SLOT_NUMBERS.map((slot, index) => {
     if (mode === "fixture") {
       const channel = firstChannel + index;
-      const available = channel <= MAX_FIXTURE_CHANNEL;
       return {
         key: `channel-${channel}`,
-        label: available ? String(channel).padStart(2, "0") : "-",
-        attribute: `ch${index + 1}`,
+        label: String(channel).padStart(2, "0"),
+        attribute: `ch${channel}`,
         index,
         channel,
         slot: null,
-        disabled: !available,
+        disabled: false,
       };
     }
     return {
