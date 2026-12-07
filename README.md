@@ -13,7 +13,7 @@ Simulator konsol lighting untuk Windows, dengan preview beam dan output Art-Net 
 
 ## Lokasi data
 
-Saat dijalankan dari checkout (termasuk `src-tauri/target/release/kinglight.exe`), showfile dan profil WebView disimpan di `.appdata/` dalam folder proyek, sehingga folder proyek tetap mandiri. Build installer yang berada di luar checkout memakai direktori data bawaan Tauri. Variabel `KINGLIGHT_DATA_DIR` dengan path absolut mengarahkan semua data tulis ke lokasi lain.
+Saat dijalankan dari checkout (termasuk `src-tauri/target/release/kinglight.exe`), showfile dan profil WebView disimpan di `.appdata/` dalam folder proyek, sehingga folder proyek tetap mandiri. Build installer NSIS yang berada di luar checkout terpasang di C dan memakai direktori data bawaan Tauri (`%APPDATA%\com.zzdevxx.kinglight` untuk show dan `%LOCALAPPDATA%\com.zzdevxx.kinglight` untuk WebView). Variabel `KINGLIGHT_DATA_DIR` dengan path absolut mengarahkan semua data tulis ke lokasi lain. Uninstaller NSIS menghapus program dan kedua folder data C tersebut; shortcut sandbox dan `.appdata` folder proyek tidak disentuh.
 
 ## Memakai simulator
 
