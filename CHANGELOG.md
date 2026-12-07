@@ -1,5 +1,14 @@
 # Changelog Kinglight
 
+## 0.3.1
+
+### Diperbaiki
+
+- Build v0.3.0 gagal dibuka karena konfigurasi Tauri membuat window `main` otomatis sebelum setup hook membuat window dengan label yang sama. Konfigurasi kini memakai `"create": false` agar window hanya dibuat satu kali di setup hook.
+- Ikon aplikasi diganti ke identitas KL biru putih yang selaras dengan portal.
+
+Catatan rilis: aset v0.3.0 tidak ditimpa mengikuti kontrak rilis. Perbaikan diterbitkan sebagai v0.3.1 dengan engine yang sama seperti v0.3.0.
+
 ## 0.3.0
 
 ### Ditambahkan
