@@ -2,6 +2,26 @@
 
 Diperbarui: 2026-12-08.
 
+## Progres v0.6.0 (dirilis)
+
+Penutupan empat celah manual KK-256A selain bahasa CN/EN: slope fade per kanal (manual 1.2 dan 3.3), tipe merge per kanal patch (manual 4.1), chase terhubung dengan tempo runtime dan wheel (manual 8.3), dan MERGE STEP pada menu Time chase (manual 8.6). Rincian ada di CHANGELOG 0.6.0.
+
+| Pengujian (sesi v0.6.0) | Hasil teramati |
+|---|---|
+| `cargo test --manifest-path src-tauri/Cargo.toml` | 59 tes lib + 24 tes kontrak native lulus; 0 gagal, termasuk 13 tes baru untuk kurva slope, HTP efektif per kanal, merge step, koneksi chase, tempo, dan validasi storage slope/tipe |
+| `npm test` | 35 tes Vitest lulus (2 file tes); 0 gagal |
+| `npx tsc --noEmit` | Lulus tanpa error tipe |
+| Smoke v0.6.0: Sistem dan Patch | Baris sistem terbaca `Kinglight 0.6.0`, 12/16 fixture terpatch, 0 slot terisi; cycler slope kanal 1 Color berubah LINEAR menjadi EASE IN; cycler tipe kanal 1 Color berubah AUTO menjadi HTP |
+| Smoke v0.6.0: Time Chase | Chase step terekam ke slot 1; Time view menampilkan OVERWRITE STEP, MERGE STEP, INSERT STEP, DELETE STEP, CLEAR CHASE; klik MERGE STEP tanpa error; TEMPO + mengubah readout dari 100% menjadi 105% |
+| Smoke v0.6.0: Chase Terhubung | Memulai Chase 1 menyalakan CONNECT CHASE (toggle on) dan readout `TEMPO 105% TERHUBUNG`; slider encoder B terbaca `Encoder B TEMPO` rentang 0 sampai 400; tombol slot 1 berborder amber; klik SAVE SPEED mengembalikan tempo ke 100% dan koneksi tetap aktif |
+| Smoke v0.6.0: Wipe | WIPE SEMUA DATA mengembalikan nilai slot ke 0 dan penanda terhubung hilang |
+| `npm run tauri -- build` v0.6.0 | Installer NSIS `Kinglight_0.6.0_x64-setup.exe` 2.299.410 byte; SHA-256 `d7b8ff9f427836baf4eaf6bfbab22876cb55d8bc0810b614c467ac51ff0a3dd2` |
+| Portable ZIP v0.6.0 | `Kinglight_0.6.0_x64-portable.zip` 2.600.826 byte; SHA-256 `1bee0c6a9409fa5cc2d8f8ce9e594042b0c2813f499509ceebaac598325f9734` |
+| GitHub Release v0.6.0 | Dipublikasikan `2026-12-08T07:23:55Z` dari commit `92da2cd41b85f39610370eccf1804315d0ce4622`; tag `v0.6.0` menunjuk commit sumber; ukuran kedua aset cocok dengan snapshot |
+| Tes portal | 40 tes `node --test` lulus; 0 gagal |
+
+Batas v0.6.0: pilihan bahasa CN/EN (manual 9.2) tetap belum tersedia; Art-Net hanya teruji ke receiver loopback; node fisik belum teruji; installer tidak ditandatangani.
+
 ## Progres v0.5.1 (dirilis)
 
 Audit bug dan keamanan menyeluruh terhadap v0.5.0 pada sesi ini (skill `autonomous-red-teamer`, `production-ready-hardener`, `zero-tech-debt-auditor`, `app-analyzer-optimizer`, plus subagent quality-guardian yang laporannya diverifikasi ulang di kode). Tidak ada fitur baru; rincian temuan ada di CHANGELOG 0.5.1. Temuan paling berdampak: show file dengan ID profil bawaan tetapi definisi kanal terpotong dapat melewati validasi, engine memakai footprint profil bawaan, lalu indexing shape panic (build release memakai `panic = "abort"`, sehingga proses mati dan pekerjaan belum tersimpan hilang); jalur stop Art-Net dapat menyisakan socket yang terus mengirim frame setelah UI berhenti; pelepasan flash selalu mengosongkan level slot.
