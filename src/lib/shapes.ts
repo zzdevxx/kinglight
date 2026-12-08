@@ -60,11 +60,15 @@ const INTERLEAVES: ShapeInterleave[] = ["none", "even", "odd"];
 const DIRECTIONS: ShapeDirection[] = ["left", "right", "bounce", "cross"];
 
 export function shapeLabel(kind: string): string {
-  return kind in LABELS ? LABELS[kind as ShapeKind] : kind;
+  return Object.prototype.hasOwnProperty.call(LABELS, kind)
+    ? LABELS[kind as ShapeKind]
+    : kind;
 }
 
 export function shapeMenuLabel(kind: string): string {
-  return kind in MENU_LABELS ? MENU_LABELS[kind as ShapeKind] : kind;
+  return Object.prototype.hasOwnProperty.call(MENU_LABELS, kind)
+    ? MENU_LABELS[kind as ShapeKind]
+    : kind;
 }
 
 export function shapeKindList(): string[] {

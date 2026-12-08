@@ -18,6 +18,7 @@ export interface OutputStatus {
   playing: boolean;
   target: string;
   portAddress: number;
+  compatZero: boolean;
   sequence: number;
   sentFrames: number;
   lastError: string | null;
@@ -202,6 +203,14 @@ export function isFrameSnapshot(value: unknown): value is FrameSnapshot {
     typeof candidate.frameId === "number" &&
     Array.isArray(candidate.fixtures) &&
     Array.isArray(candidate.dmx) &&
+    Array.isArray(candidate.patches) &&
+    Array.isArray(candidate.shapes) &&
+    Array.isArray(candidate.channelRows) &&
+    Array.isArray(candidate.faderLabels) &&
+    Array.isArray(candidate.faderValues) &&
+    Array.isArray(candidate.recordedSlots) &&
+    Array.isArray(candidate.playbackKinds) &&
+    Array.isArray(candidate.playbackLevels) &&
     typeof candidate.output === "object" &&
     candidate.output !== null
   );

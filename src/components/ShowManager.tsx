@@ -40,7 +40,10 @@ export function ShowManager({
       return;
     }
     const stem = trimmed.replace(/\.kinglight$/i, "");
-    if (shows.includes(stem) && !confirmOverwrite) {
+    const alreadyExists = shows.some(
+      (show) => show.toLowerCase() === stem.toLowerCase(),
+    );
+    if (alreadyExists && !confirmOverwrite) {
       setConfirmOverwrite(true);
       setFeedback(`Show "${stem}" already exists. Click Save again to overwrite it.`);
       return;

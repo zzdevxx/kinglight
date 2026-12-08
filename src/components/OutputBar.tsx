@@ -13,7 +13,7 @@ export function OutputBar({ frame, run, busy }: OutputBarProps) {
   const output = frame.output;
   const [targetDraft, setTargetDraft] = useState(output.target);
   const [portDraft, setPortDraft] = useState(String(output.portAddress));
-  const [compatZero, setCompatZero] = useState(output.portAddress === 0);
+  const [compatZero, setCompatZero] = useState(output.compatZero);
   const [configError, setConfigError] = useState<string | null>(null);
   const dirtyRef = useRef(false);
 
@@ -21,8 +21,8 @@ export function OutputBar({ frame, run, busy }: OutputBarProps) {
     if (dirtyRef.current) return;
     setTargetDraft(output.target);
     setPortDraft(String(output.portAddress));
-    setCompatZero(output.portAddress === 0);
-  }, [output.target, output.portAddress]);
+    setCompatZero(output.compatZero);
+  }, [output.target, output.portAddress, output.compatZero]);
 
   const applyConfig = async () => {
     const port = Number(portDraft);
@@ -69,7 +69,7 @@ export function OutputBar({ frame, run, busy }: OutputBarProps) {
             type="button"
             className={`btn ${output.blackout ? "btn-danger" : ""}`}
             aria-pressed={output.blackout}
-            onClick={() => void run("blackout", () => commands.setBlackout(!output.blackout))}
+            onClick={() => void run("blackout", () => commands.toggleBlackout())}
           >
             {output.blackout ? "Release blackout" : "Blackout"}
           </button>

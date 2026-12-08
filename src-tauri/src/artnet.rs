@@ -1,4 +1,4 @@
-use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::Arc;
 
 use tokio::sync::{RwLock, mpsc, oneshot};
@@ -51,6 +51,7 @@ pub fn encode_port_address(port_address: u16) -> (u8, u8) {
 }
 
 pub fn build_art_dmx(dmx: &[u8; DMX_LEN], port_address: u16, sequence: u8) -> [u8; ART_DMX_LEN] {
+    debug_assert!(port_address <= MAX_PORT_ADDRESS);
     let mut packet = [0u8; ART_DMX_LEN];
     packet[0..8].copy_from_slice(b"Art-Net\0");
     packet[9] = 0x50;
@@ -87,21 +88,78 @@ pub fn build_stop_frames(
     }
 }
 
+fn parse_target_port(text: &str) -> Result<u16, String> {
+    text.parse::<u16>()
+        .map_err(|_| "INVALID_OUTPUT_CONFIG: port target tidak valid".to_string())
+}
+
+fn is_allowed_destination(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(addr) => {
+            addr.is_loopback()
+                || addr.is_private()
+                || addr.is_link_local()
+                || addr.is_multicast()
+                || addr.is_broadcast()
+                || addr.is_unspecified()
+        }
+        IpAddr::V6(addr) => {
+            let first = addr.segments()[0];
+            addr.is_loopback()
+                || addr.is_multicast()
+                || addr.is_unspecified()
+                || (first & 0xfe00) == 0xfc00
+                || (first & 0xffc0) == 0xfe80
+        }
+    }
+}
+
 fn resolve_target(target: &str) -> Result<SocketAddr, String> {
     let trimmed = target.trim();
     if trimmed.is_empty() {
         return Err("INVALID_OUTPUT_CONFIG: target kosong".to_string());
     }
-    let with_port = if trimmed.contains(':') && !trimmed.starts_with('[') {
-        trimmed.to_string()
+    let (host, port) = if trimmed.starts_with('[') {
+        let end = trimmed
+            .find(']')
+            .ok_or_else(|| "INVALID_OUTPUT_CONFIG: target IPv6 tidak valid".to_string())?;
+        let host = &trimmed[..=end];
+        let rest = &trimmed[end + 1..];
+        if rest.is_empty() {
+            (host, ARTNET_PORT)
+        } else if let Some(port_text) = rest.strip_prefix(':') {
+            (host, parse_target_port(port_text)?)
+        } else {
+            return Err("INVALID_OUTPUT_CONFIG: target IPv6 tidak valid".to_string());
+        }
+    } else if trimmed.matches(':').count() == 1 {
+        let (host, port_text) = trimmed
+            .rsplit_once(':')
+            .ok_or_else(|| "INVALID_OUTPUT_CONFIG: target tidak valid".to_string())?;
+        (host, parse_target_port(port_text)?)
     } else {
-        format!("{trimmed}:{ARTNET_PORT}")
+        (trimmed, ARTNET_PORT)
     };
-    with_port
+    if port != ARTNET_PORT {
+        return Err(format!(
+            "INVALID_OUTPUT_CONFIG: port Art-Net harus {ARTNET_PORT}"
+        ));
+    }
+    if host.is_empty() {
+        return Err("INVALID_OUTPUT_CONFIG: target kosong".to_string());
+    }
+    let resolved = format!("{host}:{port}")
         .to_socket_addrs()
         .map_err(|error| format!("INVALID_OUTPUT_CONFIG: target tidak valid: {error}"))?
         .next()
-        .ok_or_else(|| "INVALID_OUTPUT_CONFIG: target tidak memiliki alamat".to_string())
+        .ok_or_else(|| "INVALID_OUTPUT_CONFIG: target tidak memiliki alamat".to_string())?;
+    if !is_allowed_destination(resolved.ip()) {
+        return Err(
+            "INVALID_OUTPUT_CONFIG: target harus loopback, jaringan privat, link-local, multicast, atau broadcast"
+                .to_string(),
+        );
+    }
+    Ok(resolved)
 }
 
 enum OutputRequest {
@@ -225,8 +283,11 @@ async fn output_actor(
                 }
             }
             _ = tokio::time::sleep_until(deadline) => {
-                if let (Some(sock), Some(addr)) = (socket.as_ref(), destination) {
-                    send_current_frame(&frames, &status, sock, addr, &mut sequence).await;
+                let armed = status.read().await.armed;
+                if armed {
+                    if let (Some(sock), Some(addr)) = (socket.as_ref(), destination) {
+                        send_current_frame(&frames, &status, sock, addr, &mut sequence).await;
+                    }
                 }
                 deadline = tokio::time::Instant::now() + OUTPUT_INTERVAL;
             }
@@ -242,13 +303,16 @@ async fn configure_actor(
     port_address: u16,
     compat_zero: bool,
 ) -> Result<(), String> {
+    if status.read().await.armed {
+        return Err("OUTPUT_ARMED: stop output sebelum mengubah konfigurasi".to_string());
+    }
+    validate_port_address(port_address as u32, compat_zero)?;
+    let resolved = resolve_target(&target)?;
     {
         let mut guard = status.write().await;
         if guard.armed {
             return Err("OUTPUT_ARMED: stop output sebelum mengubah konfigurasi".to_string());
         }
-        validate_port_address(port_address as u32, compat_zero)?;
-        let resolved = resolve_target(&target)?;
         guard.target = target.trim().to_string();
         guard.port_address = port_address;
         guard.compat_zero = compat_zero;
@@ -312,22 +376,14 @@ async fn stop_actor(
         guard.armed = false;
     }
 
-    {
-        let sock = socket
-            .as_ref()
-            .ok_or_else(|| "OUTPUT_STATE: socket tidak tersedia".to_string())?;
-        sock.send_to(&frames.first, addr)
-            .map_err(|error| format!("OUTPUT_SEND_ERROR: {error}"))?;
-    }
+    let sock = socket
+        .take()
+        .ok_or_else(|| "OUTPUT_STATE: socket tidak tersedia".to_string())?;
+    sock.send_to(&frames.first, addr)
+        .map_err(|error| format!("OUTPUT_SEND_ERROR: {error}"))?;
     tokio::time::sleep(OUTPUT_INTERVAL).await;
-    {
-        let sock = socket
-            .as_ref()
-            .ok_or_else(|| "OUTPUT_STATE: socket tidak tersedia".to_string())?;
-        sock.send_to(&frames.second, addr)
-            .map_err(|error| format!("OUTPUT_SEND_ERROR: {error}"))?;
-    }
-    *socket = None;
+    sock.send_to(&frames.second, addr)
+        .map_err(|error| format!("OUTPUT_SEND_ERROR: {error}"))?;
 
     let mut guard = status.write().await;
     guard.sequence = frames.sequence;
@@ -426,6 +482,49 @@ mod tests {
         assert_eq!(validate_port_address(0, true), Ok(0));
         assert_eq!(validate_port_address(MAX_PORT_ADDRESS as u32, false), Ok(MAX_PORT_ADDRESS));
         assert!(validate_port_address(MAX_PORT_ADDRESS as u32 + 1, true).is_err());
+    }
+
+    #[test]
+    fn resolve_target_only_allows_local_networks_on_artnet_port() {
+        let loopback = resolve_target("127.0.0.1").unwrap();
+        assert_eq!(loopback.port(), ARTNET_PORT);
+        assert!(resolve_target("127.0.0.1:6454").is_ok());
+        assert!(resolve_target("192.168.1.20").is_ok());
+        assert!(resolve_target("255.255.255.255").is_ok());
+        assert!(resolve_target("[::1]").is_ok());
+        assert!(resolve_target("8.8.8.8").is_err());
+        assert!(resolve_target("8.8.8.8:6454").is_err());
+        assert!(resolve_target("192.168.1.20:9999").is_err());
+        assert!(resolve_target("").is_err());
+    }
+
+    #[tokio::test]
+    async fn stop_actor_clears_socket_and_disarms() {
+        let status = Arc::new(RwLock::new(OutputStatusCore {
+            armed: true,
+            port_address: 1,
+            compat_zero: false,
+            ..OutputStatusCore::default()
+        }));
+        let mut socket = Some(UdpSocket::bind("127.0.0.1:0").unwrap());
+        let destination: SocketAddr = "127.0.0.1:6454".parse().unwrap();
+        let mut sequence = Sequence::new();
+        let frame = FrameBundle {
+            frame_id: 0,
+            dmx: [0u8; DMX_LEN],
+        };
+        stop_actor(
+            &status,
+            &mut socket,
+            &Some(destination),
+            &mut sequence,
+            &frame,
+        )
+        .await
+        .unwrap();
+        assert!(socket.is_none());
+        assert!(!status.read().await.armed);
+        assert_eq!(status.read().await.sent_frames, 2);
     }
 
     #[test]

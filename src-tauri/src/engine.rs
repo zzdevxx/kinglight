@@ -341,6 +341,7 @@ pub struct EngineState {
     pub scene_fades: Vec<Vec<SceneFadeState>>,
     pub chase_runtime: Vec<Vec<Option<ChaseRuntime>>>,
     pub slot_shape_phase: HashMap<(u8, u8, String), u128>,
+    flash_saved_levels: HashMap<(usize, usize), u16>,
 }
 
 #[derive(Clone, Debug)]
@@ -732,6 +733,7 @@ impl EngineState {
             scene_fades: vec![vec![SceneFadeState::default(); SLOT_COUNT]; PAGE_CAPACITY],
             chase_runtime: vec![vec![None; SLOT_COUNT]; PAGE_CAPACITY],
             slot_shape_phase: HashMap::new(),
+            flash_saved_levels: HashMap::new(),
         }
     }
 
@@ -1083,9 +1085,9 @@ impl EngineState {
         if !current_masked && previous_index.is_none() {
             return None;
         }
-        let from_value = match previous_index {
-            Some(previous) => {
-                let previous_cue = &store.chase_steps[previous].cue;
+        let from_value = match previous_index.and_then(|previous| store.chase_steps.get(previous)) {
+            Some(previous_step) => {
+                let previous_cue = &previous_step.cue;
                 if previous_cue.masked(fixture, channel) {
                     previous_cue.value(fixture, channel)
                 } else if kind.is_intensity() {
@@ -1190,29 +1192,39 @@ impl EngineState {
             fixture
                 .cumulative_indices(kind)
                 .iter()
-                .all(|offset| fixture.programmer[*offset].is_none())
+                .all(|offset| fixture.programmer.get(*offset).copied().flatten().is_none())
         };
         if let Some(dimmer) = effect.dimmer {
             if let Some(offset) = fixture.first_index(ChannelKind::Dimmer) {
-                if fixture.programmer[offset].is_none() {
-                    values[offset] = dimmer >> 8;
+                if fixture.programmer.get(offset).copied().flatten().is_none() {
+                    if let Some(value) = values.get_mut(offset) {
+                        *value = dimmer >> 8;
+                    }
                 }
             }
         }
         if let (Some(pan), true) = (effect.pan, untouched(ChannelKind::Pan)) {
             if let Some(offset) = fixture.first_index(ChannelKind::Pan) {
-                values[offset] = pan >> 8;
+                if let Some(value) = values.get_mut(offset) {
+                    *value = pan >> 8;
+                }
             }
             if let Some(offset) = fixture.first_index(ChannelKind::PanFine) {
-                values[offset] = pan & 0x00ff;
+                if let Some(value) = values.get_mut(offset) {
+                    *value = pan & 0x00ff;
+                }
             }
         }
         if let (Some(tilt), true) = (effect.tilt, untouched(ChannelKind::Tilt)) {
             if let Some(offset) = fixture.first_index(ChannelKind::Tilt) {
-                values[offset] = tilt >> 8;
+                if let Some(value) = values.get_mut(offset) {
+                    *value = tilt >> 8;
+                }
             }
             if let Some(offset) = fixture.first_index(ChannelKind::TiltFine) {
-                values[offset] = tilt & 0x00ff;
+                if let Some(value) = values.get_mut(offset) {
+                    *value = tilt & 0x00ff;
+                }
             }
         }
         if let Some(color) = effect.color {
@@ -1225,7 +1237,9 @@ impl EngineState {
                     .enumerate()
                 {
                     if let Some(offset) = fixture.first_index(kind) {
-                        values[offset] = color[channel] >> 8;
+                        if let Some(value) = values.get_mut(offset) {
+                            *value = color[channel] >> 8;
+                        }
                     }
                 }
             }
@@ -1783,7 +1797,7 @@ impl EngineState {
         let profile = find_profile(profile_id)
             .ok_or_else(|| format!("INVALID_PROFILE: profil {profile_id} tidak dikenal"))?;
         let footprint = profile.footprint() as u16;
-        if start == 0 || start + footprint - 1 > MAX_DMX_CHANNELS {
+        if start == 0 || start > MAX_DMX_CHANNELS || start + footprint - 1 > MAX_DMX_CHANNELS {
             return Err(format!(
                 "INVALID_PATCH: {start}+{footprint}-1 melewati channel 256"
             ));
@@ -2038,17 +2052,17 @@ impl EngineState {
         Ok(())
     }
 
-    pub fn shape_play(&mut self, active: bool) {
+    pub fn shape_play(&mut self, active: bool) -> Result<(), String> {
         let id = self.selected_shape;
         let targets = self.shape_targets();
-        if let Ok(index) = validate_shape_id(&self.shapes, id) {
-            let shape = &mut self.shapes[index];
-            if active && !shape.playing {
-                shape.phase_ms = 0;
-                shape.targets = targets;
-            }
-            shape.playing = active;
+        let index = validate_shape_id(&self.shapes, id)?;
+        let shape = &mut self.shapes[index];
+        if active && !shape.playing {
+            shape.phase_ms = 0;
+            shape.targets = targets;
         }
+        shape.playing = active;
+        Ok(())
     }
 
     pub fn shape_play_id(&mut self, id: u8, active: bool) -> Result<(), String> {
@@ -2115,6 +2129,7 @@ impl EngineState {
         if value > 0 && !self.recorded[page][index] {
             return Err(format!("EMPTY_SLOT: slot {} belum direkam", index + 1));
         }
+        self.flash_saved_levels.remove(&(page, index));
         self.levels[page][index] = value;
         if value > 0 {
             self.playing = true;
@@ -2131,14 +2146,47 @@ impl EngineState {
         if !self.recorded[page][index] {
             return Err(format!("EMPTY_SLOT: slot {} belum direkam", index + 1));
         }
-        self.levels[page][index] = if active { u16::MAX } else { 0 };
         if active {
+            self.flash_saved_levels
+                .entry((page, index))
+                .or_insert(self.levels[page][index]);
+            self.levels[page][index] = u16::MAX;
+            self.playing = true;
+            let revision = self.revisions.iter().copied().max().unwrap_or(0) + 1;
+            self.revisions[page] = revision;
+        } else {
+            let restored = self
+                .flash_saved_levels
+                .remove(&(page, index))
+                .unwrap_or(0);
+            self.levels[page][index] = restored;
+        }
+        self.sync_playback_runtime(page, index);
+        Ok(())
+    }
+
+    pub fn toggle_playback(&mut self, slot: u8) -> Result<(), String> {
+        let index = validate_slot(slot)?;
+        let page = self.page_index();
+        self.flash_saved_levels.remove(&(page, index));
+        if self.levels[page][index] > 0 {
+            self.levels[page][index] = 0;
+        } else {
+            if !self.recorded[page][index] {
+                return Err(format!("EMPTY_SLOT: slot {} belum direkam", index + 1));
+            }
+            self.levels[page][index] = u16::MAX;
             self.playing = true;
             let revision = self.revisions.iter().copied().max().unwrap_or(0) + 1;
             self.revisions[page] = revision;
         }
         self.sync_playback_runtime(page, index);
         Ok(())
+    }
+
+    pub fn toggle_blackout(&mut self) {
+        let next = !self.blackout;
+        self.set_blackout(next);
     }
 
     pub fn set_scene_timing(&mut self, slot: u8, timing: SceneTiming) -> Result<(), String> {
@@ -2248,6 +2296,7 @@ impl EngineState {
             }
         }
         self.slot_shape_phase.clear();
+        self.flash_saved_levels.clear();
         for fixture in &mut self.fixtures {
             for value in &mut fixture.programmer {
                 *value = None;
@@ -3551,6 +3600,65 @@ mod tests {
         assert!(state.set_playback(3, u16::MAX).is_err());
         assert_eq!(state.levels[0][2], 0);
         state.set_playback(3, 0).unwrap();
+    }
+
+    #[test]
+    fn flash_restores_previous_playback_level() {
+        let mut state = state_with_patch();
+        state.toggle_fixture(1).unwrap();
+        state.set_channel_fader(3, 200).unwrap();
+        state.console_action("record", Some(1), None).unwrap();
+        state.set_playback(1, 40_000).unwrap();
+        state.set_flash(1, true).unwrap();
+        assert_eq!(state.levels[0][0], u16::MAX);
+        state.set_flash(1, true).unwrap();
+        assert_eq!(state.levels[0][0], u16::MAX);
+        state.set_flash(1, false).unwrap();
+        assert_eq!(state.levels[0][0], 40_000);
+    }
+
+    #[test]
+    fn flash_from_idle_restores_zero_and_toggle_playback_switches() {
+        let mut state = state_with_patch();
+        assert!(state.toggle_playback(3).is_err());
+        state.toggle_fixture(1).unwrap();
+        state.set_channel_fader(3, 200).unwrap();
+        state.console_action("record", Some(1), None).unwrap();
+        state.set_flash(1, true).unwrap();
+        state.set_flash(1, false).unwrap();
+        assert_eq!(state.levels[0][0], 0);
+        state.toggle_playback(1).unwrap();
+        assert_eq!(state.levels[0][0], u16::MAX);
+        state.toggle_playback(1).unwrap();
+        assert_eq!(state.levels[0][0], 0);
+    }
+
+    #[test]
+    fn patch_start_overflow_is_rejected() {
+        let mut state = state_with_patch();
+        assert!(state.apply_patch(13, MH19_ID, u16::MAX).is_err());
+        assert!(state.apply_patch(13, MH19_ID, 65_530).is_err());
+        assert!(state.apply_patch(13, MH19_ID, 250).is_err());
+        assert_eq!(state.fixtures[12].start, 0);
+        assert!(state.fixtures[12].profile_id.is_empty());
+    }
+
+    #[test]
+    fn toggle_blackout_twice_restores_intensity() {
+        let mut state = state_with_patch();
+        state.toggle_blackout();
+        assert!(state.blackout);
+        assert_eq!(state.resolved_all_values()[0][2], 0);
+        state.toggle_blackout();
+        assert!(!state.blackout);
+        assert_eq!(state.resolved_all_values()[0][2], 255);
+    }
+
+    #[test]
+    fn shape_play_without_any_shape_is_an_error() {
+        let mut state = state_with_patch();
+        state.delete_shape(1).unwrap();
+        assert!(state.shape_play(true).is_err());
     }
 }
 

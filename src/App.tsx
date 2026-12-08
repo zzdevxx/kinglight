@@ -86,11 +86,10 @@ export default function App() {
   }, [applyView, dialog, toggleFullscreen, view]);
 
   const dispatch = useCallback(
-    (action: string, slot?: number, source?: number) => {
-      void kinglight.run(`console-${action}`, () =>
+    (action: string, slot?: number, source?: number) =>
+      kinglight.run(`console-${action}`, () =>
         commands.consoleAction(action, slot, source),
-      );
-    },
+      ),
     [kinglight],
   );
 
@@ -105,13 +104,17 @@ export default function App() {
           applyView({ kind: "record-choice", slot });
           return;
         }
-        dispatch("record", slot);
-        applyView(HOME_VIEW);
+        void dispatch("record", slot).then((result) => {
+          if (result) applyView(HOME_VIEW);
+        });
         return;
       }
       if (view.kind === "record-chase") {
-        void kinglight.run("record-chase-step", () => commands.recordChaseStep(slot));
-        applyView(HOME_VIEW);
+        void kinglight
+          .run("record-chase-step", () => commands.recordChaseStep(slot))
+          .then((result) => {
+            if (result) applyView(HOME_VIEW);
+          });
         return;
       }
       if (view.kind === "operation") {
@@ -120,8 +123,9 @@ export default function App() {
           applyView({ kind: "operation", action, source: slot });
           return;
         }
-        dispatch(action, slot, source);
-        applyView(HOME_VIEW);
+        void dispatch(action, slot, source).then((result) => {
+          if (result) applyView(HOME_VIEW);
+        });
         return;
       }
       dispatch("locate", slot);

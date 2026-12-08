@@ -45,6 +45,12 @@ function numericValue(text: string): number {
 
 export function EncoderDeck({ frame, run, pair, onPair }: EncoderDeckProps) {
   const dragRef = useRef<{ axis: "a" | "b"; lastX: number; remainder: number } | null>(null);
+  const chainRef = useRef<Promise<unknown>>(Promise.resolve());
+  const enqueue = (action: () => Promise<unknown>) => {
+    const next = chainRef.current.then(action);
+    chainRef.current = next;
+    return next;
+  };
   const selectedShape = getSelectedShape(frame);
   const shapeParamsRef = useRef(selectedShape?.params ?? defaultShapeParams());
   const pendingShapeCountRef = useRef(0);
@@ -78,7 +84,9 @@ export function EncoderDeck({ frame, run, pair, onPair }: EncoderDeckProps) {
     const target = axis === "a" ? targets[0] : targets[1];
     if (target === "pan" || target === "tilt") {
       if (!selected) return;
-      void run(`encoder-${axis}`, () => commands.setEncoder(axis, sign, frame.encoderMode));
+      void enqueue(() =>
+        run(`encoder-${axis}`, () => commands.setEncoder(axis, sign, frame.encoderMode)),
+      );
       return;
     }
     if (repeatTargetRef.current !== target) {
@@ -103,10 +111,12 @@ export function EncoderDeck({ frame, run, pair, onPair }: EncoderDeckProps) {
     const next = base;
     shapeParamsRef.current = next;
     pendingShapeCountRef.current += 1;
-    void run("shape-encoder", () =>
-      commands.setShape(selectedShape?.kind ?? "Circle", next, selectedShape?.id).finally(() => {
-        pendingShapeCountRef.current = Math.max(0, pendingShapeCountRef.current - 1);
-      }),
+    void enqueue(() =>
+      run("shape-encoder", () =>
+        commands.setShape(selectedShape?.kind ?? "Circle", next, selectedShape?.id).finally(() => {
+          pendingShapeCountRef.current = Math.max(0, pendingShapeCountRef.current - 1);
+        }),
+      ),
     );
   };
 

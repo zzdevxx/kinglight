@@ -306,7 +306,7 @@ fn encoder_delta_is_one_tick_and_scaled_once_by_mode() {
 fn encoder_mode_only_does_not_touch_programmer_or_shape_motion() {
     let engine = Engine::new();
     act(&engine, |state| state.apply_shape("PanSwing", params(1.0)));
-    act(&engine, |state| Ok(state.shape_play(true)));
+    act(&engine, |state| state.shape_play(true));
     engine.advance(100);
     let before = engine.snapshot(&output());
     assert!(!before.programmer_active);
@@ -333,7 +333,7 @@ fn shape_kinds_cover_four_categories_with_real_effects() {
     let engine = Engine::new();
     let base = engine.snapshot(&output());
     act(&engine, |state| state.apply_shape("Dimmer", params(1.0)));
-    act(&engine, |state| Ok(state.shape_play(true)));
+    act(&engine, |state| state.shape_play(true));
     let dimmer = engine.snapshot(&output());
     assert!(dimmer.shapes[0].playing);
     assert_ne!(dimmer.dmx[2], base.dmx[2]);
@@ -352,7 +352,7 @@ fn shape_kinds_cover_four_categories_with_real_effects() {
 fn shape_parameter_edits_keep_phase_and_kind_change_resets_it() {
     let engine = Engine::new();
     act(&engine, |state| state.apply_shape("Circle", params(1.0)));
-    act(&engine, |state| Ok(state.shape_play(true)));
+    act(&engine, |state| state.shape_play(true));
     engine.advance(100);
     let before_phase = engine.shape_phase_ms();
     let before = engine.snapshot(&output());
@@ -424,7 +424,7 @@ fn spread_distributes_phase_and_repeat_does_not_change_temporal_rate() {
     act(&engine, |state| state.toggle_fixture(5));
     act(&engine, |state| state.toggle_fixture(9));
     act(&engine, |state| state.apply_shape("PanSwing", wide));
-    act(&engine, |state| Ok(state.shape_play(true)));
+    act(&engine, |state| state.shape_play(true));
     engine.advance(500);
     let frame = engine.snapshot(&output());
     assert_ne!(frame.fixtures[4].pan, frame.fixtures[8].pan);
@@ -476,7 +476,7 @@ fn repeat_zero_is_accepted_and_produces_finite_output() {
 
     let engine = Engine::new();
     act(&engine, |state| state.apply_shape("PanSwing", zero));
-    act(&engine, |state| Ok(state.shape_play(true)));
+    act(&engine, |state| state.shape_play(true));
     engine.advance(250);
     let frame = engine.snapshot(&output());
     let stored = &frame.shapes[0];
@@ -490,7 +490,7 @@ fn shape_targets_are_captured_from_selection_at_start() {
     let engine = Engine::new();
     act(&engine, |state| state.toggle_fixture(1));
     act(&engine, |state| state.apply_shape("PanSwing", params(1.0)));
-    act(&engine, |state| Ok(state.shape_play(true)));
+    act(&engine, |state| state.shape_play(true));
     let before = engine.snapshot(&output());
     assert_eq!(before.shapes[0].targets, vec![1]);
     act(&engine, |state| state.toggle_fixture(2));

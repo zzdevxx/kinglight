@@ -173,7 +173,7 @@ export function DisplayPanel({
   useEffect(() => {
     void getVersion()
       .then(setAppVersion)
-      .catch(() => undefined);
+      .catch(() => setAppVersion("?"));
   }, []);
   const loadProfiles = () => {
     setProfilesError(false);
@@ -495,8 +495,11 @@ export function DisplayPanel({
             type="button"
             className="kl-key kl-menu-key"
             onClick={() => {
-              void run("record-merge", () => commands.consoleAction("merge", view.slot));
-              onView(HOME_VIEW);
+              void run("record-merge", () => commands.consoleAction("merge", view.slot)).then(
+                (result) => {
+                  if (result) onView(HOME_VIEW);
+                },
+              );
             }}
           >
             A. MERGE SCENE
@@ -505,8 +508,11 @@ export function DisplayPanel({
             type="button"
             className="kl-key kl-menu-key"
             onClick={() => {
-              void run("record-replace", () => commands.consoleAction("replace", view.slot));
-              onView(HOME_VIEW);
+              void run("record-replace", () => commands.consoleAction("replace", view.slot)).then(
+                (result) => {
+                  if (result) onView(HOME_VIEW);
+                },
+              );
             }}
           >
             B. REPLACE SCENE
@@ -1008,6 +1014,7 @@ export function DisplayPanel({
             onKeyDown={(event) => {
               if (event.key === "Enter") {
                 event.preventDefault();
+                event.stopPropagation();
                 commitTimeDraft();
               }
             }}

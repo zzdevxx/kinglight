@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -98,28 +99,56 @@ export function ConsolePanel({
     ...(panelHeight !== null ? { height: panelHeight } : undefined),
   };
   const hasDeckStyle = panelPos !== null || panelHeight !== null;
-  const flashRef = useRef<{ slot: number; startedAt: number } | null>(null);
-  const suppressClickRef = useRef(false);
+  const flashRef = useRef(new Map<number, { startedAt: number }>());
+  const flashChainRef = useRef(new Map<number, Promise<unknown>>());
+  const suppressClickRef = useRef(new Set<number>());
   const anchorRef = useRef<number | null>(null);
   const canFlash = (slot: number) =>
     mode === "playback" &&
     !awaitingSlot &&
     recorded[slot - 1] === true &&
     frame.playbackKinds?.[slot - 1] === "scene";
+  const enqueueFlash = (slot: number, active: boolean) => {
+    const previous = flashChainRef.current.get(slot) ?? Promise.resolve();
+    const next = previous.then(() =>
+      run(`flash-${slot}`, () => commands.setFlash(slot, active)),
+    );
+    flashChainRef.current.set(slot, next);
+    return next;
+  };
   const startFlash = (slot: number) => {
-    if (!canFlash(slot)) return;
-    flashRef.current = { slot, startedAt: performance.now() };
-    void run(`flash-${slot}`, () => commands.setFlash(slot, true));
+    if (!canFlash(slot) || flashRef.current.has(slot)) return;
+    suppressClickRef.current.delete(slot);
+    flashRef.current.set(slot, { startedAt: performance.now() });
+    void enqueueFlash(slot, true);
   };
   const endFlash = (slot: number) => {
-    const flash = flashRef.current;
-    if (!flash || flash.slot !== slot) return;
-    flashRef.current = null;
-    void run(`flash-${slot}`, () => commands.setFlash(slot, false));
+    const flash = flashRef.current.get(slot);
+    if (!flash) return;
+    flashRef.current.delete(slot);
+    void enqueueFlash(slot, false);
     if (performance.now() - flash.startedAt >= 250) {
-      suppressClickRef.current = true;
+      suppressClickRef.current.add(slot);
+      window.setTimeout(() => suppressClickRef.current.delete(slot), 100);
     }
   };
+  useEffect(() => {
+    if (mode === "playback") return;
+    const pending = [...flashRef.current.keys()];
+    flashRef.current.clear();
+    for (const slot of pending) void enqueueFlash(slot, false);
+    // enqueueFlash membaca run dari render saat ini; cleanup mode hanya perlu berjalan saat mode berubah.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode]);
+  useEffect(
+    () => () => {
+      for (const slot of flashRef.current.keys()) {
+        void commands.setFlash(slot, false).catch(() => undefined);
+      }
+      flashRef.current.clear();
+    },
+    [],
+  );
   const selectFixtureRange = (from: number, to: number) => {
     const [lo, hi] = from <= to ? [from, to] : [to, from];
     for (let slot = lo; slot <= hi; slot += 1) {
@@ -129,8 +158,8 @@ export function ConsolePanel({
     }
   };
   const pressPlayback = (slot: number) => {
-    if (suppressClickRef.current) {
-      suppressClickRef.current = false;
+    if (suppressClickRef.current.has(slot)) {
+      suppressClickRef.current.delete(slot);
       return;
     }
     const chase = frame.chases?.find((item) => item.slot === slot);
@@ -138,9 +167,7 @@ export function ConsolePanel({
       void run(`chase-advance-${slot}`, () => commands.chaseAdvance(slot));
       return;
     }
-    void run(`playback-${slot}`, () =>
-      commands.setPlayback(slot, (levels[slot - 1] ?? 0) > 0 ? 0 : 65535),
-    );
+    void run(`playback-${slot}`, () => commands.togglePlayback(slot));
   };
   const onHandlePointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
     if (event.button !== 0) return;
@@ -629,9 +656,7 @@ export function ConsolePanel({
               type="button"
               className={`kl-footer-pill kl-footer-bo${frame.output.blackout ? " is-on" : ""}`}
               aria-pressed={frame.output.blackout}
-              onClick={() =>
-                void run("blackout", () => commands.setBlackout(!frame.output.blackout))
-              }
+              onClick={() => void run("blackout", () => commands.toggleBlackout())}
             >
               BO
             </button>

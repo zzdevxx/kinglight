@@ -59,6 +59,9 @@ export const commands = {
   setFlash: (slot: number, active: boolean) =>
     invoke<FrameSnapshot>("set_flash", { slot, active }),
 
+  togglePlayback: (slot: number) =>
+    invoke<FrameSnapshot>("toggle_playback", { slot }),
+
   setSceneTiming: (slot: number, timing: SceneTiming) =>
     invoke<FrameSnapshot>("set_scene_timing", { slot, timing }),
 
@@ -138,6 +141,8 @@ export const commands = {
   setBlackout: (active: boolean) =>
     invoke<FrameSnapshot>("set_blackout", { active }),
 
+  toggleBlackout: () => invoke<FrameSnapshot>("toggle_blackout"),
+
   setPlaying: (active: boolean) =>
     invoke<FrameSnapshot>("set_playing", { active }),
 
@@ -162,5 +167,5 @@ export const commands = {
 
   listShows: () => invoke<string[]>("list_shows"),
 
-  deleteShow: (name: string) => invoke<void>("delete_show", { name }),
+  deleteShow: (name: string) => invoke<string>("delete_show", { name }),
 };

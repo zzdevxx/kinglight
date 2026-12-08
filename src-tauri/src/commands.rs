@@ -177,10 +177,7 @@ pub async fn shape_play(
 ) -> Result<FrameSnapshot, String> {
     mutate(&state, move |engine| match shape_id {
         Some(id) => engine.shape_play_id(id, active),
-        None => {
-            engine.shape_play(active);
-            Ok(())
-        }
+        None => engine.shape_play(active),
     })
     .await
 }
@@ -195,6 +192,23 @@ pub async fn set_blackout(
         Ok(())
     })
     .await
+}
+
+#[tauri::command]
+pub async fn toggle_blackout(state: State<'_, Arc<Runtime>>) -> Result<FrameSnapshot, String> {
+    mutate(&state, move |engine| {
+        engine.toggle_blackout();
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn toggle_playback(
+    state: State<'_, Arc<Runtime>>,
+    slot: u8,
+) -> Result<FrameSnapshot, String> {
+    mutate(&state, move |engine| engine.toggle_playback(slot)).await
 }
 
 #[tauri::command]
@@ -405,6 +419,9 @@ pub async fn load_show(
         return Err("OUTPUT_ARMED: stop output sebelum memuat show".to_string());
     }
     let document = storage::load_document(state.storage_root(), &name)?;
+    if state.status().await.armed {
+        return Err("OUTPUT_ARMED: stop output sebelum memuat show".to_string());
+    }
     state.engine().replace_show(&document)?;
     Ok(state.snapshot().await)
 }
@@ -415,10 +432,11 @@ pub async fn list_shows(state: State<'_, Arc<Runtime>>) -> Result<Vec<String>, S
 }
 
 #[tauri::command]
-pub async fn delete_show(state: State<'_, Arc<Runtime>>, name: String) -> Result<(), String> {
+pub async fn delete_show(state: State<'_, Arc<Runtime>>, name: String) -> Result<String, String> {
     let output_state = state.status().await;
     if output_state.armed {
         return Err("OUTPUT_ARMED: stop output sebelum menghapus show".to_string());
     }
-    storage::delete_document(state.storage_root(), &name)
+    storage::delete_document(state.storage_root(), &name)?;
+    Ok(name)
 }

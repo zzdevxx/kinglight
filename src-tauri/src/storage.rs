@@ -1,6 +1,8 @@
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -480,11 +482,18 @@ pub fn validate_document(document: &ShowDocument) -> Result<(), String> {
     if document.profiles.is_empty() || document.profiles.len() > 64 {
         return Err("INVALID_SHOW: jumlah profil tidak valid".to_string());
     }
+    let builtin = builtin_profiles();
     let mut profile_ids: Vec<&str> = Vec::new();
     for profile in &document.profiles {
         validate_profile(profile)?;
         if profile_ids.contains(&profile.id.as_str()) {
             return Err("INVALID_PROFILE: id profil duplikat".to_string());
+        }
+        if !builtin.iter().any(|candidate| candidate == profile) {
+            return Err(format!(
+                "INVALID_PROFILE: profil {} tidak identik dengan profil bawaan yang didukung engine",
+                profile.id
+            ));
         }
         profile_ids.push(profile.id.as_str());
     }
@@ -499,6 +508,9 @@ pub fn validate_document(document: &ShowDocument) -> Result<(), String> {
         if fixture.profile_id.is_empty() {
             if fixture.start != 0 {
                 return Err("INVALID_PATCH: fixture tanpa profil harus memiliki start 0".to_string());
+            }
+            if !fixture.values.is_empty() {
+                return Err("INVALID_SHOW: fixture tanpa profil tidak boleh memiliki nilai kanal".to_string());
             }
             continue;
         }
@@ -604,7 +616,8 @@ pub fn validate_document(document: &ShowDocument) -> Result<(), String> {
         let mut targets = shape.targets.clone();
         targets.sort_unstable();
         targets.dedup();
-        if targets.len() != shape.targets.len()
+        if shape.targets.is_empty()
+            || targets.len() != shape.targets.len()
             || shape.targets.iter().any(|slot| *slot == 0 || *slot > 16)
         {
             return Err("INVALID_SHAPE: target shape tidak valid".to_string());
@@ -645,18 +658,46 @@ pub fn validate_document(document: &ShowDocument) -> Result<(), String> {
     Ok(())
 }
 
+fn normalize_shape_params(document: &mut ShowDocument) -> Result<(), String> {
+    for shape in &mut document.shapes {
+        shape.params = validate_shape_params(&shape.params)?;
+    }
+    for page in &mut document.pages {
+        for slot in page {
+            for shape in &mut slot.shapes {
+                shape.params = validate_shape_params(&shape.params)?;
+            }
+            for step in &mut slot.chase_steps {
+                for shape in &mut step.shapes {
+                    shape.params = validate_shape_params(&shape.params)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
 pub fn save_document(root: &Path, name: &str, document: &ShowDocument) -> Result<PathBuf, String> {
     validate_document(document)?;
     let path = show_path(root, name)?;
-    let temporary = path.with_extension(format!("{SHOW_EXTENSION}.tmp"));
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temporary = path.with_extension(format!(
+        "{SHOW_EXTENSION}.tmp{}-{unique}-{nanos}",
+        std::process::id()
+    ));
     let json = serde_json::to_vec_pretty(document)
         .map_err(|error| format!("SHOW_SERIALIZE_ERROR: {error}"))?;
 
     let write_result = (|| -> Result<(), String> {
         let mut file = OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .open(&temporary)
             .map_err(|error| format!("SHOW_IO_ERROR: file sementara gagal dibuka: {error}"))?;
         file.write_all(&json)
@@ -685,15 +726,20 @@ pub fn load_document(root: &Path, name: &str) -> Result<ShowDocument, String> {
     if metadata.len() > MAX_SHOW_BYTES {
         return Err("FILE_TOO_LARGE: show melebihi 10 MiB".to_string());
     }
-    let bytes = fs::read(&path)
+    let mut bytes = Vec::new();
+    fs::File::open(&path)
+        .and_then(|mut file| Read::take(&mut file, MAX_SHOW_BYTES + 1).read_to_end(&mut bytes))
         .map_err(|error| format!("SHOW_IO_ERROR: show tidak dapat dibaca: {error}"))?;
+    if bytes.len() as u64 > MAX_SHOW_BYTES {
+        return Err("FILE_TOO_LARGE: show melebihi 10 MiB".to_string());
+    }
     let peek: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|error| format!("INVALID_JSON: {error}"))?;
     let version = peek
         .get("schemaVersion")
         .and_then(|value| value.as_u64())
         .ok_or_else(|| "INVALID_JSON: schemaVersion tidak ditemukan".to_string())?;
-    let document = match version {
+    let mut document = match version {
         1 => {
             let legacy: LegacyShowDocument = serde_json::from_slice(&bytes)
                 .map_err(|error| format!("INVALID_JSON: {error}"))?;
@@ -703,6 +749,7 @@ pub fn load_document(root: &Path, name: &str) -> Result<ShowDocument, String> {
         _ => return Err("UNSUPPORTED_SCHEMA: schemaVersion tidak didukung".to_string()),
     };
     validate_document(&document)?;
+    normalize_shape_params(&mut document)?;
     Ok(document)
 }
 
@@ -855,5 +902,27 @@ mod tests {
         // versi lama terbaca sebagai v1 sebelum ditolak karena struktur.
         fs::write(dir.0.join("old.kinglight"), legacy).unwrap();
         assert!(load_document(&dir.0, "old").is_err());
+    }
+
+    #[test]
+    fn profile_with_builtin_id_but_different_channels_is_rejected() {
+        let mut document = EngineState::new().to_document();
+        document.profiles[0].channels.truncate(2);
+        let error = validate_document(&document).unwrap_err();
+        assert!(error.contains("INVALID_PROFILE"), "error: {error}");
+    }
+
+    #[test]
+    fn unpatched_fixture_with_channel_values_is_rejected() {
+        let mut document = EngineState::new().to_document();
+        document.fixtures[15].values = vec![0; 19];
+        assert!(validate_document(&document).is_err());
+    }
+
+    #[test]
+    fn live_shape_with_empty_targets_is_rejected() {
+        let mut document = EngineState::new().to_document();
+        document.shapes[0].targets.clear();
+        assert!(validate_document(&document).is_err());
     }
 }

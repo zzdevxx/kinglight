@@ -87,6 +87,8 @@ describe("shape helpers", () => {
       "Color",
     ]);
     expect(shapeLabel("CustomShape")).toBe("CustomShape");
+    expect(shapeLabel("toString")).toBe("toString");
+    expect(shapeLabel("constructor")).toBe("constructor");
   });
 
   it("groups shapes into the four video categories", () => {

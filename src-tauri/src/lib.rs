@@ -177,6 +177,8 @@ pub fn run() {
             commands::delete_shape,
             commands::shape_play,
             commands::set_blackout,
+            commands::toggle_blackout,
+            commands::toggle_playback,
             commands::set_playing,
             commands::set_flash,
             commands::set_scene_timing,
