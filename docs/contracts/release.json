@@ -1,28 +1,28 @@
 {
   "schemaVersion": 1,
   "status": "available",
-  "version": "0.4.1",
-  "tag": "v0.4.1",
-  "sourceCommit": "2285ab5203b90355d56da8cf91358f48d9abee28",
-  "publishedAt": "2026-12-08T04:33:51Z",
+  "version": "0.5.0",
+  "tag": "v0.5.0",
+  "sourceCommit": "42b9407ec0fe35a786034963828b73286318684c",
+  "publishedAt": "2026-12-08T05:16:36Z",
   "channel": "stable",
-  "releaseUrl": "https://github.com/zzdevxx/kinglight/releases/tag/v0.4.1",
+  "releaseUrl": "https://github.com/zzdevxx/kinglight/releases/tag/v0.5.0",
   "artifacts": [
     {
       "platform": "windows",
       "arch": "x64",
-      "fileName": "Kinglight_0.4.1_x64-setup.exe",
-      "url": "https://github.com/zzdevxx/kinglight/releases/download/v0.4.1/Kinglight_0.4.1_x64-setup.exe",
-      "sizeBytes": 2249758,
-      "sha256": "d49f082a0a4f763e0bc0a547ade1ceb0046fb9ac5a81ea40b26bce3401b2b0b8"
+      "fileName": "Kinglight_0.5.0_x64-setup.exe",
+      "url": "https://github.com/zzdevxx/kinglight/releases/download/v0.5.0/Kinglight_0.5.0_x64-setup.exe",
+      "sizeBytes": 2276321,
+      "sha256": "58041f59a95e0ad6a99d7fc66b30d82fae6a230124b35757f7c2c777e99c7d5f"
     },
     {
       "platform": "windows",
       "arch": "x64",
-      "fileName": "Kinglight_0.4.1_x64-portable.zip",
-      "url": "https://github.com/zzdevxx/kinglight/releases/download/v0.4.1/Kinglight_0.4.1_x64-portable.zip",
-      "sizeBytes": 2535280,
-      "sha256": "e7a7c6bf73dd9f8d3e3c81aa76b50d023d4e3fb9a24210e28205b8c60a1a2b9e"
+      "fileName": "Kinglight_0.5.0_x64-portable.zip",
+      "url": "https://github.com/zzdevxx/kinglight/releases/download/v0.5.0/Kinglight_0.5.0_x64-portable.zip",
+      "sizeBytes": 2570603,
+      "sha256": "93f484746eaccee2e65ad73857ae9711a5239bfe31f00988ccbf091d9817d5f0"
     }
   ]
 }

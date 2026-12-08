@@ -2,6 +2,28 @@
 
 Diperbarui: 2026-12-08.
 
+## Progres v0.5.0 (dirilis)
+
+Penutupan celah manual KK-256A pada sesi ini: shape yang bermain saat scene direkam (manual 7.2) atau step chase direkam (manual 8.1) tersimpan bersama slot tersebut; Playback Parameter per slot (manual 6.5) mengatur SIZE dan SPEED menjadi Static atau Timed untuk setiap shape tersimpan; tombol slot playback mendukung flash press-and-hold (tahan untuk flash sesaat, klik pendek untuk toggle playback); OFF fixture terpilih dan OFF channel tersedia pada mode fixture (manual 5.3) dan pemilihan range unit memakai shift-click (manual 5.1); perekaman ke slot terisi meminta pilihan MERGE atau REPLACE; Time view menampilkan SPEED + CROSSFADE chase (manual 8.4) dengan total HTP/LTP dalam ms yang dibagi menjadi wait dan fade menurut persen fade (FF = 100% fade, wait 0); Setup menampilkan informasi sistem, patch memakai pemilih unit dan alamat mulai DMX manual dengan validasi tabrakan alamat, pilihan jumlah page 5/6, serta wipe playback saja atau wipe semua data dengan konfirmasi dua langkah; Show Manager dapat menghapus show dan meminta konfirmasi sebelum menimpa nama yang sudah ada; menekan tombol atau fader slot playback kosong tidak lagi memulai playback; akumulator encoder REP pada resolusi Fine/Ultra diperbaiki.
+
+| Pengujian (sesi v0.5.0) | Hasil teramati |
+|---|---|
+| `cargo test --manifest-path src-tauri/Cargo.toml` | 36 tes lib + 24 tes kontrak native lulus; 0 gagal |
+| `npm test` | 32 tes Vitest lulus (2 file tes); 0 gagal |
+| `npx tsc --noEmit` | Lulus tanpa error tipe |
+| Smoke v0.5.0: Setup dan Patch | Baris sistem terbaca `Kinglight 0.5.0`; alamat manual 200 ditolak dengan `INVALID_PATCH: bertabrakan dengan unit 11 pada 191-209`; alamat 230 berhasil mem-patch unit 13 pada rentang 230-248 dan jumlah terpatch menjadi 13/16 |
+| Smoke v0.5.0: Record dan Playback Parameter | Scene terekam ke slot 1; perekaman kedua ke slot terisi membuka pilihan MERGE/REPLACE dan REPLACE selesai; setelah PLAY SHAPE dan record ulang, blok Playback Parameter slot 1 menampilkan shape tersimpan dan toggle SIZE TIMED berubah menjadi SIZE STATIC, SPEED TIMED berubah menjadi SPEED STATIC |
+| Smoke v0.5.0: Flash | Pada mode playback, tombol slot 01 ditahan lewat mouse_event OS: nilai fader 01 menjadi 255 dan beam panggung menyala; setelah mouse dilepas fader kembali 0 dan playback tidak latch |
+| Smoke v0.5.0: Time scene | HW diisi 500 dan HF diisi 250 lalu SAVE SCENE TIME; menutup dan membuka lagi Time view tetap menampilkan 500/250 dari engine |
+| Smoke v0.5.0: Time chase | Chase dibuat pada slot 6 lewat REKAM CHASE STEP; SPEED HTP TOTAL diisi 2000 dan XFADE HTP 50 lalu disimpan; HW/HF global terbaca 1000/1000 setelah reopen, membuktikan pembagian total menurut persen fade |
+| Smoke v0.5.0: Wipe | WIPE SEMUA DATA meminta klik kedua `YAKIN? KLIK LAGI UNTUK MENGHAPUS`; setelah wipe, Setup terbaca 12/16 fixture terpatch, 0 slot terisi, Page 5 |
+| `npm run tauri -- build` v0.5.0 | Installer NSIS `Kinglight_0.5.0_x64-setup.exe` 2.276.321 byte; SHA-256 `58041f59a95e0ad6a99d7fc66b30d82fae6a230124b35757f7c2c777e99c7d5f` |
+| Portable ZIP v0.5.0 | `Kinglight_0.5.0_x64-portable.zip` 2.570.603 byte; SHA-256 `93f484746eaccee2e65ad73857ae9711a5239bfe31f00988ccbf091d9817d5f0` |
+| GitHub Release v0.5.0 | Dipublikasikan `2026-12-08T05:16:36Z` dari commit `42b9407ec0fe35a786034963828b73286318684c`; tag `v0.5.0` menunjuk commit sumber; ukuran kedua aset cocok dengan snapshot |
+| Tes portal | 39 tes `node --test` lulus; 0 gagal |
+
+Batas v0.5.0: pilihan bahasa CN/EN (manual 9.2) belum tersedia dan sengaja tidak ditampilkan sebagian. Enumerasi antarmuka jaringan Art-Net belum tersedia, target tetap teks bebas. Art-Net hanya teruji ke receiver loopback; node fisik belum teruji. Installer tidak ditandatangani.
+
 ## Progres v0.4.1 (dirilis)
 
 Perbaikan panel konsol dari laporan pemilik: panel tidak dapat digeser turun melewati dasar layar pada mode penuh sehingga preview selalu tertutup. Clamp posisi kini menyisakan strip gagang 64px di layar sebagai batas bawah, dan grip resize di tepi bawah panel mengatur tinggi panel (minimum 240px) lewat seret atau tombol panah; klik ganda pada masing-masing gagang mengembalikan posisi/tinggi bawaan.
