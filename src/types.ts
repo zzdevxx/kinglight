@@ -76,6 +76,15 @@ export interface ChaseSnapshot {
   stepTiming: ChaseTiming | null;
 }
 
+export interface SlotShapeSnapshot {
+  slot: number;
+  shapeIndex: number;
+  kind: string;
+  targets: number[];
+  sizeStatic: boolean;
+  speedStatic: boolean;
+}
+
 export interface ShapeSnapshot {
   id: number;
   kind: string;
@@ -112,6 +121,7 @@ export interface FrameSnapshot {
   faderEdits: boolean[];
   timings: SceneTiming[];
   chases: ChaseSnapshot[];
+  slotShapes: SlotShapeSnapshot[];
 }
 
 export type ShapeInterleave = "none" | "even" | "odd";

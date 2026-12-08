@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import { commands } from "../ipc";
 import {
   firstFreeStart,
@@ -122,6 +123,20 @@ export function DisplayPanel({
   const [timeStep, setTimeStep] = useState(1);
   const [timeScope, setTimeScope] = useState<"global" | "step">("global");
   const [timeDraft, setTimeDraft] = useState({ hw: "0", hf: "0", lw: "0", lf: "500" });
+  const [xsDraft, setXsDraft] = useState({
+    htpTotal: "0",
+    htpFadePct: "100",
+    ltpTotal: "500",
+    ltpFadePct: "100",
+  });
+  const [pbSlot, setPbSlot] = useState(1);
+  const [patchTargetSlot, setPatchTargetSlot] = useState<number | null>(null);
+  const [patchStartText, setPatchStartText] = useState("");
+  const [profilesError, setProfilesError] = useState(false);
+  const [panelNote, setPanelNote] = useState<string | null>(null);
+  const [confirmWipe, setConfirmWipe] = useState<"playback" | "all" | null>(null);
+  const [appVersion, setAppVersion] = useState<string>("");
+  const [offChannelMode, setOffChannelMode] = useState(false);
   useEffect(() => {
     if (view.kind !== "time") return;
     const chase = frame.chases?.find((item) => item.slot === timeSlot);
@@ -137,24 +152,39 @@ export function DisplayPanel({
         lw: String(source.lwMs),
         lf: String(source.lfMs),
       });
+      const htpTotal = source.hwMs + source.hfMs;
+      const ltpTotal = source.lwMs + source.lfMs;
+      setXsDraft({
+        htpTotal: String(htpTotal),
+        htpFadePct: String(htpTotal > 0 ? Math.round((source.hfMs / htpTotal) * 100) : 100),
+        ltpTotal: String(ltpTotal),
+        ltpFadePct: String(ltpTotal > 0 ? Math.round((source.lfMs / ltpTotal) * 100) : 100),
+      });
     }
     // Draft hanya disinkronkan saat slot, step, atau scope berubah agar ketikan tidak ter-reset oleh frame tick.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view.kind, timeSlot, timeStep, timeScope]);
   useEffect(() => {
     setEditing(null);
+    setPanelNote(null);
+    setConfirmWipe(null);
+    setOffChannelMode(false);
   }, [view.kind]);
   useEffect(() => {
-    let alive = true;
+    void getVersion()
+      .then(setAppVersion)
+      .catch(() => undefined);
+  }, []);
+  const loadProfiles = () => {
+    setProfilesError(false);
     void commands
       .listProfiles()
-      .then((list) => {
-        if (alive) setProfiles(list);
-      })
-      .catch(() => undefined);
-    return () => {
-      alive = false;
-    };
+      .then(setProfiles)
+      .catch(() => setProfilesError(true));
+  };
+  useEffect(() => {
+    loadProfiles();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const selectedShape = getSelectedShape(frame);
   const shapeKind = selectedShape?.kind ?? "Circle";
@@ -234,6 +264,43 @@ export function DisplayPanel({
       commands.setChaseStepTiming(timeSlot, selectedStep, timing),
     );
   };
+  const commitTimeDraft = () => {
+    if (timeChase) {
+      if (timeScope === "step") commitStepTiming(false);
+      else commitChaseGlobal();
+    } else {
+      commitSceneTiming();
+    }
+  };
+  const commitSpeedCrossfade = () => {
+    if (!timeChase) return;
+    const htpTotal = clamp(Math.round(Number(xsDraft.htpTotal)), 0, 3600000);
+    const ltpTotal = clamp(Math.round(Number(xsDraft.ltpTotal)), 0, 3600000);
+    const htpPct = clamp(Math.round(Number(xsDraft.htpFadePct)), 0, 100);
+    const ltpPct = clamp(Math.round(Number(xsDraft.ltpFadePct)), 0, 100);
+    if (![htpTotal, ltpTotal, htpPct, ltpPct].every(Number.isFinite)) return;
+    const hf = Math.round((htpTotal * htpPct) / 100);
+    const lf = Math.round((ltpTotal * ltpPct) / 100);
+    commitChaseGlobal({
+      hwMs: htpTotal - hf,
+      hfMs: hf,
+      lwMs: ltpTotal - lf,
+      lfMs: lf,
+    });
+  };
+  useEffect(() => {
+    if (view.kind !== "time") return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      commitTimeDraft();
+      onView(HOME_VIEW);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // commitTimeDraft membaca draft terbaru lewat closure saat effect dibuat ulang tiap render view time.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view.kind, timeSlot, timeStep, timeScope, timeDraft, xsDraft, frame]);
 
   const commitParam = (key: NumericParam, text: string) => {
     if (text.trim() === "") return;
@@ -347,8 +414,9 @@ export function DisplayPanel({
 
   const selectCategory = (category: ShapeCategory, stayInParams = false) => {
     const kind = primaryKindForCategory(category, shapeKind);
-    const next = defaultShapeParams(category);
-    void run("shape-category", () => commands.setShape(kind, next, shapeId));
+    if (selectedShape && categoryForKind(shapeKind) !== category) {
+      void run("shape-category", () => commands.setShape(kind, params, shapeId));
+    }
     if (!stayInParams && category === "Tilt/Pan") {
       onView({ kind: "shape-edit", category });
     } else {
@@ -418,6 +486,94 @@ export function DisplayPanel({
       );
     }
 
+    if (view.kind === "record-choice") {
+      return (
+        <div className="kl-menu" role="group" aria-label="Merge atau replace scene">
+          <p className="kl-prompt">{`SLOT ${view.slot} SUDAH TERISI`}</p>
+          <p className="kl-note">Merge menggabungkan programmer ke scene yang ada. Replace menimpa seluruh isi scene.</p>
+          <button
+            type="button"
+            className="kl-key kl-menu-key"
+            onClick={() => {
+              void run("record-merge", () => commands.consoleAction("merge", view.slot));
+              onView(HOME_VIEW);
+            }}
+          >
+            A. MERGE SCENE
+          </button>
+          <button
+            type="button"
+            className="kl-key kl-menu-key"
+            onClick={() => {
+              void run("record-replace", () => commands.consoleAction("replace", view.slot));
+              onView(HOME_VIEW);
+            }}
+          >
+            B. REPLACE SCENE
+          </button>
+        </div>
+      );
+    }
+
+    if (view.kind === "off") {
+      const editedChannels = new Set(
+        (frame.channelRows ?? []).filter((row) => row.edited).map((row) => row.channel),
+      );
+      return (
+        <div className="kl-menu" role="group" aria-label="Off fixture atau channel">
+          <p className="kl-prompt">OFF</p>
+          <p className="kl-note">Off membatalkan edit programmer. Pilih fixture dulu dengan tombol unit pada panel.</p>
+          <div className="kl-btn-row kl-btn-row-2" role="group" aria-label="Pilihan off">
+            <button
+              type="button"
+              className="kl-key kl-screen-btn"
+              aria-pressed={!offChannelMode}
+              onClick={() => setOffChannelMode(false)}
+            >
+              OFF SELECTED FIXTURE
+            </button>
+            <button
+              type="button"
+              className="kl-key kl-screen-btn"
+              aria-pressed={offChannelMode}
+              onClick={() => setOffChannelMode(true)}
+            >
+              OFF CHANNEL
+            </button>
+          </div>
+          {offChannelMode ? (
+            <div className="kl-slot-grid" role="group" aria-label="Pilih channel untuk off">
+              {Array.from({ length: 32 }, (_, index) => index + 1).map((channel) => (
+                <button
+                  key={channel}
+                  type="button"
+                  className={`kl-key kl-key-slot num${editedChannels.has(channel) ? " is-recorded" : ""}`}
+                  aria-label={`Off channel ${channel}`}
+                  onClick={() =>
+                    void run("off-channel", () =>
+                      commands.consoleAction("off_channel", undefined, channel),
+                    )
+                  }
+                >
+                  {channel}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="kl-key kl-menu-key"
+              onClick={() =>
+                void run("off-fixture", () => commands.consoleAction("off_fixture"))
+              }
+            >
+              BATALKAN SEMUA EDIT FIXTURE TERPILIH
+            </button>
+          )}
+        </div>
+      );
+    }
+
     if (view.kind === "operation-pick") {
       return (
         <div className="kl-menu" role="group" aria-label="Copy atau Include">
@@ -452,6 +608,7 @@ export function DisplayPanel({
       return (
         <div className="kl-menu" role="group" aria-label="Shape Menu">
           <p className="kl-prompt">SHAPE MENU</p>
+          {panelNote ? <p className="kl-note">{panelNote}</p> : null}
           {SHAPE_MENU.map((item) => (
             <button
               key={item.id}
@@ -469,8 +626,10 @@ export function DisplayPanel({
                       await commands.shapePlay(false, shapeId);
                       return commands.deleteShape(shapeId);
                     });
+                    onView(HOME_VIEW);
+                  } else {
+                    setPanelNote("Tidak ada shape terpilih untuk dihapus.");
                   }
-                  onView(HOME_VIEW);
                 } else {
                   onView({ kind: "operation", action: "include" });
                 }
@@ -614,6 +773,68 @@ export function DisplayPanel({
             >
               {`SHAPE LAIN (${frame.shapes.length}/10)`}
             </button>
+
+            <div className="kl-param-section">
+              <span className="kl-section-title">PLAYBACK PARAMETER / SLOT</span>
+              <div className="kl-slot-grid" role="group" aria-label="Pilih slot playback parameter">
+                {Array.from({ length: 16 }, (_, index) => index + 1).map((slot) => (
+                  <button
+                    key={slot}
+                    type="button"
+                    className={`kl-key kl-key-slot num${recorded[slot - 1] ? " is-recorded" : ""}`}
+                    aria-pressed={slot === pbSlot}
+                    aria-label={`Slot playback parameter ${slot}`}
+                    onClick={() => setPbSlot(slot)}
+                  >
+                    {String(slot).padStart(2, "0")}
+                  </button>
+                ))}
+              </div>
+              {(frame.slotShapes ?? [])
+                .filter((shape) => shape.slot === pbSlot)
+                .map((shape) => (
+                  <div className="kl-btn-row kl-btn-row-3" key={shape.shapeIndex} role="group" aria-label={`Shape slot ${pbSlot} indeks ${shape.shapeIndex + 1}`}>
+                    <span className="kl-note num">{`${shape.shapeIndex + 1}. ${shapeMenuLabel(shape.kind)}`}</span>
+                    <button
+                      type="button"
+                      className="kl-key kl-screen-btn"
+                      aria-pressed={shape.sizeStatic}
+                      onClick={() =>
+                        void run("slot-shape-size", () =>
+                          commands.setSlotShapePlayback(
+                            pbSlot,
+                            shape.shapeIndex,
+                            !shape.sizeStatic,
+                            shape.speedStatic,
+                          ),
+                        )
+                      }
+                    >
+                      {shape.sizeStatic ? "SIZE STATIC" : "SIZE TIMED"}
+                    </button>
+                    <button
+                      type="button"
+                      className="kl-key kl-screen-btn"
+                      aria-pressed={shape.speedStatic}
+                      onClick={() =>
+                        void run("slot-shape-speed", () =>
+                          commands.setSlotShapePlayback(
+                            pbSlot,
+                            shape.shapeIndex,
+                            shape.sizeStatic,
+                            !shape.speedStatic,
+                          ),
+                        )
+                      }
+                    >
+                      {shape.speedStatic ? "SPEED STATIC" : "SPEED TIMED"}
+                    </button>
+                  </div>
+                ))}
+              {(frame.slotShapes ?? []).filter((shape) => shape.slot === pbSlot).length === 0 ? (
+                <p className="kl-note">Slot ini kosong atau tidak menyimpan shape. Rekam scene atau chase step saat shape berjalan untuk menyimpannya.</p>
+              ) : null}
+            </div>
           </div>
         </div>
       );
@@ -675,35 +896,78 @@ export function DisplayPanel({
     }
 
     if (view.kind === "patch") {
-      const target = selected ?? frame.fixtures[0];
-      const patch = frame.patches.find((item) => item.slot === target?.slot);
+      const targetSlot = patchTargetSlot ?? selected?.slot ?? frame.fixtures[0]?.slot ?? 1;
+      const patch = frame.patches.find((item) => item.slot === targetSlot);
+      const manualStart = Number(patchStartText);
+      const startValid =
+        patchStartText.trim() !== "" &&
+        Number.isFinite(manualStart) &&
+        manualStart >= 1 &&
+        manualStart <= 256;
       return (
         <div className="kl-menu" role="group" aria-label="Patch fixture">
           <p className="kl-prompt">PATCH FIXTURE</p>
-          {target ? (
-            <p className="kl-note">
-              {`Unit ${target.slot} ${patch?.patched ? `${patch.profileName} ${patch.start}-${patch.end}` : "belum terpatch"}`}
-            </p>
-          ) : (
-            <p className="kl-note">Tidak ada fixture.</p>
-          )}
+          <div className="kl-slot-grid" role="group" aria-label="Pilih unit patch">
+            {Array.from({ length: 16 }, (_, index) => index + 1).map((slot) => (
+              <button
+                key={slot}
+                type="button"
+                className="kl-key kl-key-slot num"
+                aria-pressed={slot === targetSlot}
+                aria-label={`Unit patch ${slot}`}
+                onClick={() => setPatchTargetSlot(slot)}
+              >
+                {String(slot).padStart(2, "0")}
+              </button>
+            ))}
+          </div>
+          <p className="kl-note">
+            {`Unit ${targetSlot} ${patch?.patched ? `${patch.profileName} ${patch.start}-${patch.end}` : "belum terpatch"}`}
+          </p>
+          <label className="kl-time-field">
+            <span>ALAMAT DMX MULAI (1-256)</span>
+            <input
+              className="num"
+              type="number"
+              min={1}
+              max={256}
+              step={1}
+              value={patchStartText}
+              placeholder={
+                firstFreeStart(
+                  (frame.patches ?? []).filter((item) => item.slot !== targetSlot),
+                  19,
+                )?.toString() ?? ""
+              }
+              aria-label="Alamat DMX mulai patch"
+              onChange={(event) => setPatchStartText(event.target.value)}
+            />
+          </label>
+          <p className="kl-note">Alamat kosong berarti alamat bebas pertama yang tersedia untuk profil terpilih.</p>
+          {profilesError ? (
+            <>
+              <p className="kl-note">Daftar profil gagal dimuat.</p>
+              <button type="button" className="kl-key kl-screen-btn" onClick={loadProfiles}>
+                COBA MUAT ULANG PROFIL
+              </button>
+            </>
+          ) : null}
           {profiles.map((profile) => {
-            const start = target
-              ? firstFreeStart(
-                  (frame.patches ?? []).filter((item) => item.slot !== target.slot),
-                  profile.channels.length,
-                )
-              : null;
+            const freeStart = firstFreeStart(
+              (frame.patches ?? []).filter((item) => item.slot !== targetSlot),
+              profile.channels.length,
+            );
+            const start = startValid ? Math.round(manualStart) : freeStart;
             return (
               <button
                 key={profile.id}
                 type="button"
                 className={`kl-key kl-menu-key${patch?.profileId === profile.id ? " is-current" : ""}`}
-                disabled={!target || start === null}
+                disabled={start === null}
                 onClick={() => {
-                  if (!target || start === null) return;
+                  if (start === null) return;
                   void run("patch", () =>
-                    commands.applyPatch(target.slot, profile.id, start),
+                    commands.applyPatch(targetSlot, profile.id, start),
                   );
                 }}
               >
@@ -714,11 +978,8 @@ export function DisplayPanel({
           <button
             type="button"
             className="kl-key kl-menu-key"
-            disabled={!target}
-            onClick={() => {
-              if (!target) return;
-              void run("patch-clear", () => commands.clearPatch(target.slot));
-            }}
+            disabled={!patch?.patched}
+            onClick={() => void run("patch-clear", () => commands.clearPatch(targetSlot))}
           >
             CLEAR PATCH
           </button>
@@ -743,6 +1004,13 @@ export function DisplayPanel({
             onChange={(event) =>
               setTimeDraft((draft) => ({ ...draft, [key]: event.target.value }))
             }
+            onBlur={() => commitTimeDraft()}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                commitTimeDraft();
+              }
+            }}
           />
         </label>
       );
@@ -838,6 +1106,79 @@ export function DisplayPanel({
                   >
                     SAVE GLOBAL TIME
                   </button>
+                  <div className="kl-param-section">
+                    <span className="kl-section-title">SPEED + CROSSFADE (MANUAL 8.4)</span>
+                    <div className="kl-time-fields">
+                      <label className="kl-time-field">
+                        <span>SPEED HTP TOTAL (ms)</span>
+                        <input
+                          className="num"
+                          type="number"
+                          min={0}
+                          max={3600000}
+                          step={100}
+                          value={xsDraft.htpTotal}
+                          aria-label="Speed total HTP dalam milidetik"
+                          onChange={(event) =>
+                            setXsDraft((draft) => ({ ...draft, htpTotal: event.target.value }))
+                          }
+                        />
+                      </label>
+                      <label className="kl-time-field">
+                        <span>XFADE HTP (% FADE)</span>
+                        <input
+                          className="num"
+                          type="number"
+                          min={0}
+                          max={100}
+                          step={5}
+                          value={xsDraft.htpFadePct}
+                          aria-label="Crossfade HTP sebagai persen fade"
+                          onChange={(event) =>
+                            setXsDraft((draft) => ({ ...draft, htpFadePct: event.target.value }))
+                          }
+                        />
+                      </label>
+                      <label className="kl-time-field">
+                        <span>SPEED LTP TOTAL (ms)</span>
+                        <input
+                          className="num"
+                          type="number"
+                          min={0}
+                          max={3600000}
+                          step={100}
+                          value={xsDraft.ltpTotal}
+                          aria-label="Speed total LTP dalam milidetik"
+                          onChange={(event) =>
+                            setXsDraft((draft) => ({ ...draft, ltpTotal: event.target.value }))
+                          }
+                        />
+                      </label>
+                      <label className="kl-time-field">
+                        <span>XFADE LTP (% FADE)</span>
+                        <input
+                          className="num"
+                          type="number"
+                          min={0}
+                          max={100}
+                          step={5}
+                          value={xsDraft.ltpFadePct}
+                          aria-label="Crossfade LTP sebagai persen fade"
+                          onChange={(event) =>
+                            setXsDraft((draft) => ({ ...draft, ltpFadePct: event.target.value }))
+                          }
+                        />
+                      </label>
+                    </div>
+                    <button
+                      type="button"
+                      className="kl-key kl-screen-btn"
+                      onClick={commitSpeedCrossfade}
+                    >
+                      SAVE SPEED + XFADE (FF=100%)
+                    </button>
+                    <p className="kl-note">Speed total dibagi wait dan fade menurut persen xfade. FF berarti 100% fade dan wait 0.</p>
+                  </div>
                 </>
               ) : (
                 <>
@@ -989,11 +1330,33 @@ export function DisplayPanel({
     }
 
     if (view.kind === "setup") {
+      const patchedCount = (frame.patches ?? []).filter((item) => item.patched).length;
+      const recordedCount = recorded.filter(Boolean).length;
+      const wipeButton = (scope: "playback" | "all", label: string) => (
+        <button
+          type="button"
+          className="kl-key kl-menu-key"
+          aria-pressed={confirmWipe === scope}
+          onClick={() => {
+            if (confirmWipe === scope) {
+              void run(scope === "playback" ? "wipe-playback" : "wipe-all", () =>
+                commands.wipeData(scope),
+              );
+              setConfirmWipe(null);
+              onView(HOME_VIEW);
+            } else {
+              setConfirmWipe(scope);
+            }
+          }}
+        >
+          {confirmWipe === scope ? "YAKIN? KLIK LAGI UNTUK MENGHAPUS" : label}
+        </button>
+      );
       return (
         <div className="kl-menu" role="group" aria-label="Setup">
           <p className="kl-prompt">SETUP</p>
           <button type="button" className="kl-key kl-menu-key" onClick={() => onOpenDialog("show")}>
-            1. SHOW MANAGER
+            1. SHOW MANAGER (BACKUP / LOAD)
           </button>
           <button type="button" className="kl-key kl-menu-key" onClick={() => onOpenDialog("artnet")}>
             2. ART-NET OUTPUT
@@ -1004,6 +1367,30 @@ export function DisplayPanel({
           <button type="button" className="kl-key kl-menu-key" onClick={() => onView({ kind: "patch" })}>
             4. PATCH FIXTURE
           </button>
+          <div className="kl-btn-row kl-btn-row-2" role="group" aria-label="Jumlah page playback">
+            <button
+              type="button"
+              className="kl-key kl-screen-btn"
+              aria-pressed={frame.pageCount === 5}
+              onClick={() => void run("page-count", () => commands.setPageCount(5))}
+            >
+              5 PAGE (80 PLAYBACK)
+            </button>
+            <button
+              type="button"
+              className="kl-key kl-screen-btn"
+              aria-pressed={frame.pageCount === 6}
+              onClick={() => void run("page-count", () => commands.setPageCount(6))}
+            >
+              6 PAGE (96 PLAYBACK)
+            </button>
+          </div>
+          <p className="kl-note">
+            {`SISTEM: Kinglight ${appVersion || "..."} | Fixture terpatch ${patchedCount}/16 | Slot terisi ${recordedCount} | Shape ${frame.shapes.length}/10 | Page ${frame.pageCount}`}
+          </p>
+          {wipeButton("playback", "5. WIPE PLAYBACK SAJA")}
+          {wipeButton("all", "6. WIPE SEMUA DATA")}
+          <p className="kl-note">Wipe playback menghapus semua scene dan chase pada semua page. Wipe semua mengembalikan show ke bawaan awal.</p>
         </div>
       );
     }
@@ -1074,7 +1461,18 @@ export function DisplayPanel({
         <button type="button" className="kl-key kl-action-key" onClick={() => onView({ kind: "record" })}>
           RECORD
         </button>
-        <button type="button" className="kl-key kl-action-key" onClick={onEnter}>
+        <button
+          type="button"
+          className="kl-key kl-action-key"
+          onClick={() => {
+            if (view.kind === "time") {
+              commitTimeDraft();
+              onView(HOME_VIEW);
+            } else {
+              onEnter();
+            }
+          }}
+        >
           ENTER
         </button>
         <button type="button" className="kl-key kl-action-key" onClick={() => onConsoleAction("clear")}>

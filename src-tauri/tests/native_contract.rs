@@ -659,6 +659,38 @@ fn showfile_roundtrip_preserves_chase_steps_and_timings() {
 }
 
 #[test]
+fn showfile_roundtrip_preserves_slot_shapes_and_playback_params() {
+    let engine = Engine::new();
+    act(&engine, |state| {
+        state.toggle_fixture(1)?;
+        state.set_channel_fader(3, 100)?;
+        let id = state.add_shape("Circle", params(1.0))?;
+        state.shapes.last_mut().unwrap().targets = vec![0];
+        state.shape_play_id(id, true)?;
+        state.console_action("record", Some(2), None)?;
+        state.set_slot_shape_playback(2, 0, true, false)
+    });
+
+    let document = engine.document();
+    assert!(validate_document(&document).is_ok());
+    assert_eq!(document.pages[0][1].shapes.len(), 1);
+    assert_eq!(document.pages[0][1].shapes[0].kind, "Circle");
+    assert!(document.pages[0][1].shapes[0].size_static);
+    assert!(!document.pages[0][1].shapes[0].speed_static);
+
+    let json = serde_json::to_string(&document).unwrap();
+    let loaded: ShowDocument = serde_json::from_str(&json).unwrap();
+    assert!(validate_document(&loaded).is_ok());
+    let restored = Engine::new();
+    restored.replace_show(&loaded).expect("show replaces state");
+    let frame = restored.snapshot(&output());
+    assert_eq!(frame.slot_shapes.len(), 1);
+    assert_eq!(frame.slot_shapes[0].slot, 2);
+    assert_eq!(frame.slot_shapes[0].kind, "Circle");
+    assert!(frame.slot_shapes[0].size_static);
+}
+
+#[test]
 fn profile_catalog_lookup_is_stable() {
     let head = find_profile(MH19_ID).expect("MH19 ada");
     assert_eq!(head.footprint(), 19);

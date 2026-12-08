@@ -1,5 +1,38 @@
 # Changelog Kinglight
 
+## 0.5.0
+
+Rilis ini menutup selisih fungsi terhadap manual KK-256A hasil audit tombol per tombol. Semua tombol pada panel kini terhubung ke engine yang bekerja.
+
+### Ditambahkan
+
+- Shape kini tersimpan di dalam scene dan chase step (manual 7.2 dan 8.1). Shape yang sedang berjalan saat record ikut direkam ke slot; saat playback, shape slot berjalan mengikuti level dan fade slot. Pada chase, shape per step berjalan selama step aktif dan fase berlanjut bila shape yang sama berlanjut ke step berikutnya.
+- Playback Parameters per shape di slot (manual 6.5): SIZE dan SPEED masing-masing dapat diatur STATIC (langsung ukuran/kecepatan penuh) atau TIMED (mengikuti fade slot) dari blok Playback Parameter pada menu Shape Parameter.
+- Flash playback (manual: Flash Scene). Tahan tombol unit atau tombol label fader pada slot scene untuk flash momenter; klik singkat tetap toggle playback seperti sebelumnya.
+- Menu Off pada mode Fixture (manual 5.3): tombol DELETE/OFF kini membuka Off di mode fixture untuk membatalkan edit programmer per fixture terpilih atau per channel.
+- Pilihan Merge/Replace saat me-record ke slot scene yang sudah terisi (manual 7.5), bukan lagi penimpaan diam-diam.
+- Pengaturan jumlah page playback 5/6 di menu Setup, Wipe Playback dan Wipe Semua Data dengan konfirmasi dua klik (manual 9.4), serta informasi sistem pada menu Setup (manual 9.5).
+- Kontrol Speed total dan Crossfade HTP/LTP pada menu Time chase (manual 8.4): persen fade 100% berarti FF (wait 0). Nilai tersimpan ke waktu chase yang sama.
+- Hapus show tersimpan dan konfirmasi timpa saat save dengan nama yang sudah ada pada Show Manager.
+
+### Diubah
+
+- Menu Patch kini memiliki pemilih unit 1-16 dan input alamat DMX mulai manual (1-256); alamat kosong memakai alamat bebas pertama. Kegagalan memuat profil kini ditampilkan dengan tombol coba lagi, bukan daftar kosong diam-diam.
+- Tombol ENTER kini berperilaku benar per tampilan: commit waktu pada menu Time, play/stop shape pada daftar shape, kategori shape mengikuti shape terpilih, dan pesan panduan pada tampilan record/patch/off. Sebelumnya ENTER pada menu Time membuang draft waktu tanpa menyimpan.
+- Input HW/HF/LW/LF kini commit saat Enter atau kehilangan fokus, bukan hanya lewat tombol SAVE.
+- Memilih kategori shape tidak lagi me-reset parameter shape yang sedang berjalan.
+- Encoder Repeat kini mengikuti resolusi: mode Fine dan Ultra membutuhkan akumulasi tick sebelum nilai berubah satu langkah, sama seperti parameter lain.
+- Shift+klik tombol unit di mode fixture memilih rentang fixture dari klik terakhir (manual 5.1).
+- Tombol playback pada slot kosong tidak lagi menaikkan level; fader playback pada slot kosong diabaikan dan engine menolak level > 0 untuk slot yang belum direkam.
+- Tombol Stop pada panel Art-Net dilabeli Stop Playback dengan keterangan efeknya, agar tidak tertukar dengan Stop Output.
+
+### Batas v0.5.0
+
+- Pilihan bahasa CN/EN perangkat keras (manual 9.2) belum tersedia; antarmuka simulator tetap dalam Bahasa Indonesia.
+- Kecepatan chase lewat wheel pada chase yang terhubung (manual 8.3-8.4) dicakup lewat kontrol Speed + Crossfade numerik di menu Time yang nilainya tersimpan permanen; tidak ada mode wheel khusus chase.
+- Pemilihan NIC Art-Net tetap berupa teks hostname/IP yang di-resolve engine; tidak ada enumerasi adapter jaringan.
+- Art-Net hanya teruji ke receiver loopback; node fisik belum teruji. Installer tidak ditandatangani.
+
 ## 0.4.1
 
 ### Diperbaiki

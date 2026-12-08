@@ -40,10 +40,24 @@ pub struct StoredCueFixture {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StoredSlotShape {
+    pub kind: String,
+    pub params: ShapeParams,
+    pub targets: Vec<usize>,
+    #[serde(default)]
+    pub size_static: bool,
+    #[serde(default)]
+    pub speed_static: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StoredChaseStep {
     pub fixtures: Vec<StoredCueFixture>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timing: Option<ChaseTiming>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shapes: Vec<StoredSlotShape>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -60,6 +74,8 @@ pub struct StoredSlot {
     pub chase_timing: Option<ChaseTiming>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chase_options: Option<ChaseOptions>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shapes: Vec<StoredSlotShape>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -262,6 +278,7 @@ fn migrate_legacy(document: LegacyShowDocument) -> Result<ShowDocument, String> 
                         timing: None,
                         chase_timing: None,
                         chase_options: None,
+                        shapes: Vec::new(),
                     }
                 })
                 .collect()
@@ -425,6 +442,27 @@ fn profile_by_id<'a>(profiles: &'a [FixtureProfile], id: &str) -> Option<&'a Fix
     profiles.iter().find(|profile| profile.id == id)
 }
 
+fn validate_slot_shapes(shapes: &[StoredSlotShape]) -> Result<(), String> {
+    if shapes.len() > 10 {
+        return Err("INVALID_SHAPE: maksimal 10 shape per slot atau step".to_string());
+    }
+    for shape in shapes {
+        validate_shape_kind(&shape.kind)?;
+        validate_shape_params(&shape.params)?;
+        if shape.targets.is_empty() || shape.targets.len() > FIXTURE_COUNT {
+            return Err("INVALID_SHAPE: target shape harus 1 sampai 16 fixture".to_string());
+        }
+        let mut seen = Vec::new();
+        for target in &shape.targets {
+            if *target >= FIXTURE_COUNT || seen.contains(target) {
+                return Err("INVALID_SHAPE: target shape duplikat atau di luar rentang".to_string());
+            }
+            seen.push(*target);
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_document(document: &ShowDocument) -> Result<(), String> {
     if document.schema_version != SCHEMA_VERSION {
         return Err("UNSUPPORTED_SCHEMA: schemaVersion bukan 2".to_string());
@@ -521,6 +559,7 @@ pub fn validate_document(document: &ShowDocument) -> Result<(), String> {
             if let Some(options) = &slot.chase_options {
                 validate_chase_options(options)?;
             }
+            validate_slot_shapes(&slot.shapes)?;
             if kind == "scene" {
                 if !slot.chase_steps.is_empty() {
                     return Err("INVALID_PLAYBACK_SLOT: slot scene tidak boleh memiliki chase step".to_string());
@@ -546,6 +585,7 @@ pub fn validate_document(document: &ShowDocument) -> Result<(), String> {
                     if let Some(timing) = &step.timing {
                         validate_chase_timing(timing)?;
                     }
+                    validate_slot_shapes(&step.shapes)?;
                 }
             }
         }
@@ -685,6 +725,15 @@ pub fn list_documents(root: &Path) -> Result<Vec<String>, String> {
     }
     names.sort();
     Ok(names)
+}
+
+pub fn delete_document(root: &Path, name: &str) -> Result<(), String> {
+    let path = show_path(root, name)?;
+    if !path.exists() {
+        return Err(format!("SHOW_NOT_FOUND: show {name} tidak ditemukan"));
+    }
+    fs::remove_file(&path)
+        .map_err(|error| format!("SHOW_IO_ERROR: show gagal dihapus: {error}"))
 }
 
 pub fn ensure_data_dir(root: &Path) -> Result<(), String> {

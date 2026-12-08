@@ -261,6 +261,17 @@ pub struct ChaseSnapshot {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SlotShapeSnapshot {
+    pub slot: u8,
+    pub shape_index: u8,
+    pub kind: String,
+    pub targets: Vec<u8>,
+    pub size_static: bool,
+    pub speed_static: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FrameSnapshot {
     pub frame_id: u64,
     pub fixtures: Vec<FixtureSnapshot>,
@@ -287,6 +298,7 @@ pub struct FrameSnapshot {
     pub fader_edits: Vec<bool>,
     pub timings: Vec<SceneTiming>,
     pub chases: Vec<ChaseSnapshot>,
+    pub slot_shapes: Vec<SlotShapeSnapshot>,
 }
 
 #[derive(Clone, Debug)]

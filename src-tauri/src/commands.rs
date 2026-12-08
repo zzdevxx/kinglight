@@ -298,6 +298,39 @@ pub async fn clear_chase(
 }
 
 #[tauri::command]
+pub async fn set_slot_shape_playback(
+    state: State<'_, Arc<Runtime>>,
+    slot: u8,
+    shape_index: u8,
+    size_static: bool,
+    speed_static: bool,
+) -> Result<FrameSnapshot, String> {
+    mutate(&state, move |engine| {
+        engine.set_slot_shape_playback(slot, shape_index, size_static, speed_static)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn wipe_data(
+    state: State<'_, Arc<Runtime>>,
+    scope: String,
+) -> Result<FrameSnapshot, String> {
+    mutate(&state, move |engine| match scope.as_str() {
+        "playback" => {
+            engine.wipe_playback();
+            Ok(())
+        }
+        "all" => {
+            engine.wipe_all();
+            Ok(())
+        }
+        _ => Err(format!("INVALID_WIPE_SCOPE: scope {scope} tidak dikenal")),
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn chase_advance(
     state: State<'_, Arc<Runtime>>,
     slot: u8,
@@ -379,4 +412,13 @@ pub async fn load_show(
 #[tauri::command]
 pub async fn list_shows(state: State<'_, Arc<Runtime>>) -> Result<Vec<String>, String> {
     storage::list_documents(state.storage_root())
+}
+
+#[tauri::command]
+pub async fn delete_show(state: State<'_, Arc<Runtime>>, name: String) -> Result<(), String> {
+    let output_state = state.status().await;
+    if output_state.armed {
+        return Err("OUTPUT_ARMED: stop output sebelum menghapus show".to_string());
+    }
+    storage::delete_document(state.storage_root(), &name)
 }

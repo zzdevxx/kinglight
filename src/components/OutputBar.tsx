@@ -92,9 +92,10 @@ export function OutputBar({ frame, run, busy }: OutputBarProps) {
           <button
             type="button"
             className="btn"
+            title="Menghentikan semua playback dan mereset level fader playback ke nol. Berbeda dengan Stop Output yang hanya menutup output Art-Net."
             onClick={() => void run("playback", () => commands.setPlaying(!output.playing))}
           >
-            {output.playing ? "Stop" : "Play"}
+            {output.playing ? "Stop Playback" : "Play"}
           </button>
         </div>
       </div>

@@ -84,6 +84,22 @@ export const commands = {
 
   chaseAdvance: (slot: number) => invoke<FrameSnapshot>("chase_advance", { slot }),
 
+  setSlotShapePlayback: (
+    slot: number,
+    shapeIndex: number,
+    sizeStatic: boolean,
+    speedStatic: boolean,
+  ) =>
+    invoke<FrameSnapshot>("set_slot_shape_playback", {
+      slot,
+      shapeIndex,
+      sizeStatic,
+      speedStatic,
+    }),
+
+  wipeData: (scope: "playback" | "all") =>
+    invoke<FrameSnapshot>("wipe_data", { scope }),
+
   consoleAction: (action: string, slot?: number, source?: number) =>
     invoke<FrameSnapshot>("console_action", {
       action,
@@ -145,4 +161,6 @@ export const commands = {
   loadShow: (name: string) => invoke<FrameSnapshot>("load_show", { name }),
 
   listShows: () => invoke<string[]>("list_shows"),
+
+  deleteShow: (name: string) => invoke<void>("delete_show", { name }),
 };

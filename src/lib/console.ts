@@ -20,6 +20,8 @@ export type DisplayView =
   | { kind: "home" }
   | { kind: "record" }
   | { kind: "record-chase" }
+  | { kind: "record-choice"; slot: number }
+  | { kind: "off" }
   | { kind: "operation-pick" }
   | { kind: "operation"; action: ConsoleSlotAction; source?: number }
   | { kind: "shape-menu" }
@@ -93,6 +95,8 @@ export function nextEncoderPair(pair: EncoderPair): EncoderPair {
 
 export function viewBack(view: DisplayView): DisplayView {
   switch (view.kind) {
+    case "record-choice":
+      return { kind: "record" };
     case "shape-params":
       return { kind: "shape-edit", category: view.category };
     case "shape-edit":

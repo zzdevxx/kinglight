@@ -98,7 +98,41 @@ export function ConsolePanel({
     ...(panelHeight !== null ? { height: panelHeight } : undefined),
   };
   const hasDeckStyle = panelPos !== null || panelHeight !== null;
+  const flashRef = useRef<{ slot: number; startedAt: number } | null>(null);
+  const suppressClickRef = useRef(false);
+  const anchorRef = useRef<number | null>(null);
+  const canFlash = (slot: number) =>
+    mode === "playback" &&
+    !awaitingSlot &&
+    recorded[slot - 1] === true &&
+    frame.playbackKinds?.[slot - 1] === "scene";
+  const startFlash = (slot: number) => {
+    if (!canFlash(slot)) return;
+    flashRef.current = { slot, startedAt: performance.now() };
+    void run(`flash-${slot}`, () => commands.setFlash(slot, true));
+  };
+  const endFlash = (slot: number) => {
+    const flash = flashRef.current;
+    if (!flash || flash.slot !== slot) return;
+    flashRef.current = null;
+    void run(`flash-${slot}`, () => commands.setFlash(slot, false));
+    if (performance.now() - flash.startedAt >= 250) {
+      suppressClickRef.current = true;
+    }
+  };
+  const selectFixtureRange = (from: number, to: number) => {
+    const [lo, hi] = from <= to ? [from, to] : [to, from];
+    for (let slot = lo; slot <= hi; slot += 1) {
+      if (!frame.fixtures.some((fixture) => fixture.slot === slot && fixture.selected)) {
+        void run(`fixture-${slot}`, () => commands.selectFixture(slot));
+      }
+    }
+  };
   const pressPlayback = (slot: number) => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
     const chase = frame.chases?.find((item) => item.slot === slot);
     if (chase?.waitingLink || chase?.finished) {
       void run(`chase-advance-${slot}`, () => commands.chaseAdvance(slot));
@@ -319,7 +353,10 @@ export function ConsolePanel({
             <button
               type="button"
               className="kl-key kl-key-blue kl-op-key kl-op-twoline"
-              onClick={() => onView({ kind: "operation", action: "delete" })}
+              title={mode === "fixture" ? "Mode fixture: menu Off programmer" : "Mode playback: hapus scene atau chase"}
+              onClick={() =>
+                onView(mode === "fixture" ? { kind: "off" } : { kind: "operation", action: "delete" })
+              }
             >
               <span>DELETE</span>
               <span>OFF</span>
@@ -408,11 +445,27 @@ export function ConsolePanel({
                       ? `${frame.playbackKinds?.[slot - 1] === "chase" ? "Chase" : "Slot playback"} ${slot}`
                       : `Unit ${slot}`
                 }
-                onClick={() => {
+                title={
+                  mode === "playback" && canFlash(slot)
+                    ? "Klik: toggle playback. Tahan: flash momenter"
+                    : mode === "fixture"
+                      ? "Klik: pilih fixture. Shift+klik: pilih rentang dari klik terakhir"
+                      : undefined
+                }
+                onPointerDown={() => startFlash(slot)}
+                onPointerUp={() => endFlash(slot)}
+                onPointerCancel={() => endFlash(slot)}
+                onPointerLeave={() => endFlash(slot)}
+                onClick={(event) => {
                   if (awaitingSlot) {
                     onSlot(slot);
                   } else if (mode === "fixture") {
-                    void run(`fixture-${slot}`, () => commands.selectFixture(slot));
+                    if (event.shiftKey && anchorRef.current !== null) {
+                      selectFixtureRange(anchorRef.current, slot);
+                    } else {
+                      anchorRef.current = slot;
+                      void run(`fixture-${slot}`, () => commands.selectFixture(slot));
+                    }
                   } else {
                     pressPlayback(slot);
                   }
@@ -483,6 +536,7 @@ export function ConsolePanel({
                   onChange={(event) => {
                     const value = Number(event.target.value);
                     if (definition.channel === null && definition.slot !== null) {
+                      if (value > 0 && recorded[definition.slot - 1] !== true) return;
                       void run(`playback-${definition.slot}`, () =>
                         commands.setPlayback(definition.slot as number, value * 257),
                       );
@@ -496,6 +550,18 @@ export function ConsolePanel({
                   className={`kl-key kl-fader-key num${isUnassigned ? " is-unassigned" : ""}${faderEdits[definition.index] ? " is-edited" : ""}`}
                   disabled={unavailable}
                   aria-label={`Tombol ${buttonLabel}`}
+                  onPointerDown={() => {
+                    if (mode === "playback" && definition.slot !== null) startFlash(definition.slot);
+                  }}
+                  onPointerUp={() => {
+                    if (mode === "playback" && definition.slot !== null) endFlash(definition.slot);
+                  }}
+                  onPointerCancel={() => {
+                    if (mode === "playback" && definition.slot !== null) endFlash(definition.slot);
+                  }}
+                  onPointerLeave={() => {
+                    if (mode === "playback" && definition.slot !== null) endFlash(definition.slot);
+                  }}
                   onClick={() => {
                     if (mode === "fixture") {
                       sendByte(definition.attribute, clampedByte > 0 ? 0 : 255);

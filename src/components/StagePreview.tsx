@@ -20,9 +20,6 @@ interface StagePreviewProps {
   fixtures: FixtureSnapshot[];
   armed: boolean;
   blackout: boolean;
-  cameraPreset?: CameraPreset;
-  paused?: boolean;
-  onTogglePause?: () => void;
 }
 
 const FRONT = new THREE.Vector3(0, 0, 1);
@@ -223,33 +220,20 @@ function createFloorSpotMaterial(): THREE.ShaderMaterial {
   });
 }
 
-export function StagePreview({
-  fixtures,
-  armed,
-  blackout,
-  cameraPreset,
-  paused: pausedProp,
-  onTogglePause,
-}: StagePreviewProps) {
+export function StagePreview({ fixtures, armed, blackout }: StagePreviewProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fixturesRef = useRef(fixtures);
   const pausedRef = useRef(false);
   const cameraRef = useRef<CameraPose>({ ...CAMERA_DEFAULT });
   const [internalPaused, setInternalPaused] = useState(false);
-  const [activePreset, setActivePreset] = useState<CameraPreset | null>(cameraPreset ?? "front");
+  const [activePreset, setActivePreset] = useState<CameraPreset | null>("front");
   const [cameraMenuOpen, setCameraMenuOpen] = useState(false);
   const [rendererError, setRendererError] = useState<string | null>(null);
 
-  const isPaused = pausedProp ?? internalPaused;
+  const isPaused = internalPaused;
   fixturesRef.current = fixtures;
   pausedRef.current = isPaused;
-
-  useEffect(() => {
-    if (!cameraPreset) return;
-    cameraRef.current = { ...CAMERA_PRESETS[cameraPreset] };
-    setActivePreset(cameraPreset);
-  }, [cameraPreset]);
 
   const applyCameraPreset = (preset: CameraPreset) => {
     cameraRef.current = { ...CAMERA_PRESETS[preset] };
@@ -258,12 +242,7 @@ export function StagePreview({
   };
 
   const handleTogglePause = () => {
-    if (onTogglePause) {
-      onTogglePause();
-    }
-    if (pausedProp === undefined) {
-      setInternalPaused((value) => !value);
-    }
+    setInternalPaused((value) => !value);
   };
 
   useEffect(() => {

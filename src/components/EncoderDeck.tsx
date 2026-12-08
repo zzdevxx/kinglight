@@ -48,6 +48,8 @@ export function EncoderDeck({ frame, run, pair, onPair }: EncoderDeckProps) {
   const selectedShape = getSelectedShape(frame);
   const shapeParamsRef = useRef(selectedShape?.params ?? defaultShapeParams());
   const pendingShapeCountRef = useRef(0);
+  const repeatAccRef = useRef(0);
+  const repeatTargetRef = useRef<EncoderTarget | null>(null);
   const selected = frame.fixtures.find((fixture) => fixture.selected);
 
   useEffect(() => {
@@ -79,11 +81,26 @@ export function EncoderDeck({ frame, run, pair, onPair }: EncoderDeckProps) {
       void run(`encoder-${axis}`, () => commands.setEncoder(axis, sign, frame.encoderMode));
       return;
     }
-    const base =
+    if (repeatTargetRef.current !== target) {
+      repeatTargetRef.current = target;
+      repeatAccRef.current = 0;
+    }
+    let base =
       pendingShapeCountRef.current > 0
         ? shapeParamsRef.current
         : (selectedShape?.params ?? defaultShapeParams());
-    const next = applyEncoderStep(base, target, sign, frame.encoderMode);
+    if (target === "repeat") {
+      const threshold =
+        frame.encoderMode === "normal" ? 1 : frame.encoderMode === "fine" ? 3 : 8;
+      repeatAccRef.current += sign;
+      if (Math.abs(repeatAccRef.current) < threshold) return;
+      const stepSign = (repeatAccRef.current > 0 ? 1 : -1) as 1 | -1;
+      repeatAccRef.current -= stepSign * threshold;
+      base = applyEncoderStep(base, target, stepSign, "normal");
+    } else {
+      base = applyEncoderStep(base, target, sign, frame.encoderMode);
+    }
+    const next = base;
     shapeParamsRef.current = next;
     pendingShapeCountRef.current += 1;
     void run("shape-encoder", () =>
@@ -138,6 +155,7 @@ export function EncoderDeck({ frame, run, pair, onPair }: EncoderDeckProps) {
                   type="button"
                   role="slider"
                   className="encoder-knob"
+                  title="Seret horizontal, roda mouse, atau tombol panah untuk memutar encoder"
                   disabled={disabled}
                   aria-label={`Encoder ${axis.toUpperCase()} ${encoderTargetLabel(target)}`}
                   aria-valuemin={0}

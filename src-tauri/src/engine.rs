@@ -1,17 +1,16 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, RwLock};
 
 use crate::model::{
     validate_chase_options, validate_chase_timing, validate_scene_timing, ChannelRow,
     ChaseOptions, ChaseSnapshot, ChaseTiming, EncoderMode, FixtureSnapshot, FrameSnapshot,
     Interleave, OutputStatusCore, PatchedFixture, RecordMode, SceneTiming, ShapeDirection,
-    ShapeParams, ShapeSnapshot, MAX_CHASE_STEPS,
+    ShapeParams, ShapeSnapshot, SlotShapeSnapshot, MAX_CHASE_STEPS,
 };
 use crate::profile::{find_profile, ChannelKind, FixtureProfile, MH19_ID};
 use crate::storage::{
     ShowDocument, StoredChaseStep, StoredCueFixture, StoredFixture, StoredProgrammer, StoredShape,
-    StoredSlot,
-    MAX_CHANNELS_PER_FIXTURE, PROFILE_DIGEST, SCHEMA_VERSION,
+    StoredSlot, StoredSlotShape, MAX_CHANNELS_PER_FIXTURE, PROFILE_DIGEST, SCHEMA_VERSION,
 };
 use crate::{DMX_LEN, FIXTURE_COUNT};
 
@@ -149,9 +148,37 @@ impl SlotKind {
 }
 
 #[derive(Clone, Debug)]
+pub struct SlotShapeState {
+    pub kind: String,
+    pub params: ShapeParams,
+    pub targets: Vec<usize>,
+    pub size_static: bool,
+    pub speed_static: bool,
+}
+
+impl SlotShapeState {
+    pub fn signature(&self) -> String {
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}",
+            self.kind,
+            self.params.speed.to_bits(),
+            self.params.bpm.map(f64::to_bits).unwrap_or(0),
+            self.params.repeat,
+            self.params.interleave as u8,
+            self.params.direction as u8,
+            self.params.size.to_bits(),
+            self.params.spread.to_bits(),
+            self.params.amplitude.to_bits(),
+            self.targets
+        )
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct ChaseStepState {
     pub cue: SlotState,
     pub timing: Option<ChaseTiming>,
+    pub shapes: Vec<SlotShapeState>,
 }
 
 #[derive(Clone, Debug)]
@@ -164,6 +191,7 @@ pub struct SlotState {
     pub timing: SceneTiming,
     pub chase_timing: ChaseTiming,
     pub chase_options: ChaseOptions,
+    pub shapes: Vec<SlotShapeState>,
 }
 
 impl SlotState {
@@ -177,6 +205,7 @@ impl SlotState {
             timing: SceneTiming::default(),
             chase_timing: ChaseTiming::default(),
             chase_options: ChaseOptions::default(),
+            shapes: Vec::new(),
         }
     }
 
@@ -311,6 +340,7 @@ pub struct EngineState {
     pub frame_id: u64,
     pub scene_fades: Vec<Vec<SceneFadeState>>,
     pub chase_runtime: Vec<Vec<Option<ChaseRuntime>>>,
+    pub slot_shape_phase: HashMap<(u8, u8, String), u128>,
 }
 
 #[derive(Clone, Debug)]
@@ -701,6 +731,7 @@ impl EngineState {
             frame_id: 0,
             scene_fades: vec![vec![SceneFadeState::default(); SLOT_COUNT]; PAGE_CAPACITY],
             chase_runtime: vec![vec![None; SLOT_COUNT]; PAGE_CAPACITY],
+            slot_shape_phase: HashMap::new(),
         }
     }
 
@@ -824,6 +855,41 @@ impl EngineState {
     pub fn advance_timers(&mut self, delta_ms: u128) {
         self.advance_scene_fades(delta_ms);
         self.advance_chases(delta_ms);
+        self.advance_slot_shape_phases(delta_ms);
+    }
+
+    fn advance_slot_shape_phases(&mut self, delta_ms: u128) {
+        if !self.playing {
+            return;
+        }
+        let mut active: Vec<(u8, u8, String)> = Vec::new();
+        for page in 0..self.page_limit() {
+            for slot in 0..SLOT_COUNT {
+                if self.levels[page][slot] == 0 || !self.recorded[page][slot] {
+                    continue;
+                }
+                let store = &self.pages[page][slot];
+                let shapes: &[SlotShapeState] = if store.kind == SlotKind::Chase {
+                    let step_index = self.chase_runtime[page][slot]
+                        .as_ref()
+                        .map(|runtime| runtime.step)
+                        .unwrap_or(0);
+                    store
+                        .chase_steps
+                        .get(step_index)
+                        .map(|step| step.shapes.as_slice())
+                        .unwrap_or(&[])
+                } else {
+                    &store.shapes
+                };
+                for shape in shapes {
+                    active.push((page as u8, slot as u8, shape.signature()));
+                }
+            }
+        }
+        for key in active {
+            *self.slot_shape_phase.entry(key).or_insert(0) += delta_ms;
+        }
     }
 
     fn advance_scene_fades(&mut self, delta_ms: u128) {
@@ -1114,6 +1180,58 @@ impl EngineState {
         }
     }
 
+    fn apply_shape_effect(
+        &self,
+        values: &mut [u16],
+        fixture: &FixtureState,
+        effect: ShapeEffect,
+    ) {
+        let untouched = |kind: ChannelKind| -> bool {
+            fixture
+                .cumulative_indices(kind)
+                .iter()
+                .all(|offset| fixture.programmer[*offset].is_none())
+        };
+        if let Some(dimmer) = effect.dimmer {
+            if let Some(offset) = fixture.first_index(ChannelKind::Dimmer) {
+                if fixture.programmer[offset].is_none() {
+                    values[offset] = dimmer >> 8;
+                }
+            }
+        }
+        if let (Some(pan), true) = (effect.pan, untouched(ChannelKind::Pan)) {
+            if let Some(offset) = fixture.first_index(ChannelKind::Pan) {
+                values[offset] = pan >> 8;
+            }
+            if let Some(offset) = fixture.first_index(ChannelKind::PanFine) {
+                values[offset] = pan & 0x00ff;
+            }
+        }
+        if let (Some(tilt), true) = (effect.tilt, untouched(ChannelKind::Tilt)) {
+            if let Some(offset) = fixture.first_index(ChannelKind::Tilt) {
+                values[offset] = tilt >> 8;
+            }
+            if let Some(offset) = fixture.first_index(ChannelKind::TiltFine) {
+                values[offset] = tilt & 0x00ff;
+            }
+        }
+        if let Some(color) = effect.color {
+            let touched = [ChannelKind::Red, ChannelKind::Green, ChannelKind::Blue]
+                .iter()
+                .any(|kind| !untouched(*kind));
+            if !touched {
+                for (channel, kind) in [ChannelKind::Red, ChannelKind::Green, ChannelKind::Blue]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if let Some(offset) = fixture.first_index(kind) {
+                        values[offset] = color[channel] >> 8;
+                    }
+                }
+            }
+        }
+    }
+
     fn resolved_fixture(&self, index: usize) -> Vec<u16> {
         let fixture = &self.fixtures[index];
         let footprint = fixture.footprint();
@@ -1151,47 +1269,83 @@ impl EngineState {
                 position,
                 shape.targets.len(),
             );
-            let untouched = |kind: ChannelKind| -> bool {
-                fixture
-                    .cumulative_indices(kind)
-                    .iter()
-                    .all(|offset| fixture.programmer[*offset].is_none())
-            };
-            if let Some(dimmer) = effect.dimmer {
-                if let Some(offset) = fixture.first_index(ChannelKind::Dimmer) {
-                    if fixture.programmer[offset].is_none() {
-                        values[offset] = dimmer >> 8;
+            self.apply_shape_effect(&mut values, fixture, effect);
+        }
+
+        if self.playing {
+            for page in 0..self.page_limit() {
+                for slot in 0..SLOT_COUNT {
+                    let level = self.levels[page][slot];
+                    if level == 0 || !self.recorded[page][slot] {
+                        continue;
                     }
-                }
-            }
-            if let (Some(pan), true) = (effect.pan, untouched(ChannelKind::Pan)) {
-                if let Some(offset) = fixture.first_index(ChannelKind::Pan) {
-                    values[offset] = pan >> 8;
-                }
-                if let Some(offset) = fixture.first_index(ChannelKind::PanFine) {
-                    values[offset] = pan & 0x00ff;
-                }
-            }
-            if let (Some(tilt), true) = (effect.tilt, untouched(ChannelKind::Tilt)) {
-                if let Some(offset) = fixture.first_index(ChannelKind::Tilt) {
-                    values[offset] = tilt >> 8;
-                }
-                if let Some(offset) = fixture.first_index(ChannelKind::TiltFine) {
-                    values[offset] = tilt & 0x00ff;
-                }
-            }
-            if let Some(color) = effect.color {
-                let touched = [ChannelKind::Red, ChannelKind::Green, ChannelKind::Blue]
-                    .iter()
-                    .any(|kind| !untouched(*kind));
-                if !touched {
-                    for (channel, kind) in [ChannelKind::Red, ChannelKind::Green, ChannelKind::Blue]
-                        .into_iter()
-                        .enumerate()
-                    {
-                        if let Some(offset) = fixture.first_index(kind) {
-                            values[offset] = color[channel] >> 8;
+                    let store = &self.pages[page][slot];
+                    let (shapes, env_htp, env_ltp): (&[SlotShapeState], f64, f64) =
+                        if store.kind == SlotKind::Chase {
+                            let Some(runtime) = self.chase_runtime[page][slot].as_ref() else {
+                                continue;
+                            };
+                            let step_index = runtime.step.min(
+                                store.chase_steps.len().saturating_sub(1),
+                            );
+                            let timing = self.effective_chase_timing(page, slot, step_index);
+                            let Some(step) = store.chase_steps.get(step_index) else {
+                                continue;
+                            };
+                            (
+                                &step.shapes,
+                                chase_progress(runtime.elapsed_ms, timing.hw_ms, timing.hf_ms),
+                                chase_progress(runtime.elapsed_ms, timing.lw_ms, timing.lf_ms),
+                            )
+                        } else {
+                            let fade = &self.scene_fades[page][slot];
+                            let (env_htp, env_ltp) = if store.timing.mode == 0 {
+                                (1.0, 1.0)
+                            } else {
+                                (fade.htp_env, fade.ltp_env)
+                            };
+                            (&store.shapes, env_htp, env_ltp)
+                        };
+                    if shapes.is_empty() {
+                        continue;
+                    }
+                    let level_frac = f64::from(level) / f64::from(u16::MAX);
+                    for shape in shapes {
+                        let Some(position) =
+                            shape.targets.iter().position(|target| *target == index)
+                        else {
+                            continue;
+                        };
+                        let phase = self
+                            .slot_shape_phase
+                            .get(&(page as u8, slot as u8, shape.signature()))
+                            .copied()
+                            .unwrap_or(0);
+                        let mut params = shape.params.clone();
+                        if !shape.size_static {
+                            params.size *= env_ltp;
                         }
+                        let effective_phase = if shape.speed_static {
+                            phase
+                        } else {
+                            (phase as f64 * env_ltp) as u128
+                        };
+                        let mut effect = shape_effect(
+                            &shape.kind,
+                            &params,
+                            effective_phase,
+                            position,
+                            shape.targets.len(),
+                        );
+                        if let Some(dimmer) = effect.dimmer {
+                            let mut scaled = f64::from(dimmer) * level_frac;
+                            if !shape.size_static {
+                                scaled *= env_htp;
+                            }
+                            effect.dimmer =
+                                Some(scaled.round().clamp(0.0, 65535.0) as u16);
+                        }
+                        self.apply_shape_effect(&mut values, fixture, effect);
                     }
                 }
             }
@@ -1495,6 +1649,43 @@ impl EngineState {
                             .and_then(|value| store.chase_steps.get(value.step))
                             .and_then(|step| step.timing.clone()),
                     })
+                })
+                .collect(),
+            slot_shapes: self.pages[page]
+                .iter()
+                .enumerate()
+                .flat_map(|(slot, store)| {
+                    let shapes: &[SlotShapeState] = if store.kind == SlotKind::Chase {
+                        let step_index = self.chase_runtime[page][slot]
+                            .as_ref()
+                            .map(|runtime| runtime.step)
+                            .unwrap_or(0);
+                        store
+                            .chase_steps
+                            .get(step_index)
+                            .map(|step| step.shapes.as_slice())
+                            .unwrap_or(&[])
+                    } else if self.recorded[page][slot] {
+                        &store.shapes
+                    } else {
+                        &[]
+                    };
+                    shapes
+                        .iter()
+                        .enumerate()
+                        .map(move |(shape_index, shape)| SlotShapeSnapshot {
+                            slot: slot as u8 + 1,
+                            shape_index: shape_index as u8,
+                            kind: shape.kind.clone(),
+                            targets: shape
+                                .targets
+                                .iter()
+                                .map(|index| *index as u8 + 1)
+                                .collect(),
+                            size_static: shape.size_static,
+                            speed_static: shape.speed_static,
+                        })
+                        .collect::<Vec<_>>()
                 })
                 .collect(),
         }
@@ -1921,6 +2112,9 @@ impl EngineState {
     pub fn set_playback(&mut self, slot: u8, value: u16) -> Result<(), String> {
         let index = validate_slot(slot)?;
         let page = self.page_index();
+        if value > 0 && !self.recorded[page][index] {
+            return Err(format!("EMPTY_SLOT: slot {} belum direkam", index + 1));
+        }
         self.levels[page][index] = value;
         if value > 0 {
             self.playing = true;
@@ -2013,6 +2207,96 @@ impl EngineState {
         Ok(())
     }
 
+    pub fn off_selected_fixtures(&mut self) -> Result<(), String> {
+        if !self.fixtures.iter().any(|fixture| fixture.selected) {
+            return Err("OFF: tidak ada fixture terpilih".to_string());
+        }
+        for fixture in &mut self.fixtures {
+            if fixture.selected {
+                for value in &mut fixture.programmer {
+                    *value = None;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn off_channel(&mut self, channel: u16) -> Result<(), String> {
+        if !(1..=32).contains(&channel) {
+            return Err("INVALID_CHANNEL: channel harus 1 sampai 32".to_string());
+        }
+        if !self.fixtures.iter().any(|fixture| fixture.selected) {
+            return Err("OFF: tidak ada fixture terpilih".to_string());
+        }
+        let offset = (channel - 1) as usize;
+        for fixture in &mut self.fixtures {
+            if fixture.selected && offset < fixture.programmer.len() {
+                fixture.programmer[offset] = None;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn wipe_playback(&mut self) {
+        for page in 0..PAGE_CAPACITY {
+            for slot in 0..SLOT_COUNT {
+                self.pages[page][slot] = SlotState::blank();
+                self.recorded[page][slot] = false;
+                self.levels[page][slot] = 0;
+                self.scene_fades[page][slot] = SceneFadeState::default();
+                self.chase_runtime[page][slot] = None;
+            }
+        }
+        self.slot_shape_phase.clear();
+        for fixture in &mut self.fixtures {
+            for value in &mut fixture.programmer {
+                *value = None;
+            }
+            fixture.selected = false;
+        }
+        self.active_group = 0;
+    }
+
+    pub fn wipe_all(&mut self) {
+        *self = Self::new();
+    }
+
+    pub fn set_slot_shape_playback(
+        &mut self,
+        slot: u8,
+        shape_index: u8,
+        size_static: bool,
+        speed_static: bool,
+    ) -> Result<(), String> {
+        let index = validate_slot(slot)?;
+        let page = self.page_index();
+        if !self.recorded[page][index] {
+            return Err(format!("EMPTY_SLOT: slot {slot} belum direkam"));
+        }
+        let store = &mut self.pages[page][index];
+        let shapes: &mut [SlotShapeState] = if store.kind == SlotKind::Chase {
+            let step_index = self.chase_runtime[page][index]
+                .as_ref()
+                .map(|runtime| runtime.step)
+                .unwrap_or(0);
+            let Some(step) = store.chase_steps.get_mut(step_index) else {
+                return Err("INVALID_CHASE: chase belum memiliki step".to_string());
+            };
+            &mut step.shapes
+        } else {
+            &mut store.shapes
+        };
+        let Some(shape) = shapes.get_mut(shape_index as usize) else {
+            return Err(format!(
+                "INVALID_SHAPE_INDEX: shape {} tidak ada pada slot {slot}",
+                shape_index + 1
+            ));
+        };
+        shape.size_static = size_static;
+        shape.speed_static = speed_static;
+        Ok(())
+    }
+
     pub fn record_chase_step(&mut self, slot: u8) -> Result<(), String> {
         let index = validate_slot(slot)?;
         let page = self.page_index();
@@ -2026,7 +2310,8 @@ impl EngineState {
         {
             return Err(format!("INVALID_CHASE: maksimal {MAX_CHASE_STEPS} step per chase"));
         }
-        let cue = self.capture_slot();
+        let mut cue = self.capture_slot();
+        let step_shapes = std::mem::take(&mut cue.shapes);
         let store = &mut self.pages[page][index];
         if store.kind != SlotKind::Chase {
             store.kind = SlotKind::Chase;
@@ -2037,6 +2322,7 @@ impl EngineState {
         store.chase_steps.push(ChaseStepState {
             cue,
             timing: None,
+            shapes: step_shapes,
         });
         self.recorded[page][index] = true;
         self.chase_runtime[page][index] = None;
@@ -2061,20 +2347,25 @@ impl EngineState {
             if len >= MAX_CHASE_STEPS {
                 return Err(format!("INVALID_CHASE: maksimal {MAX_CHASE_STEPS} step per chase"));
             }
-            let cue = self.capture_slot();
+            let mut cue = self.capture_slot();
+            let step_shapes = std::mem::take(&mut cue.shapes);
             self.pages[page][index].chase_steps.insert(
                 step_index,
                 ChaseStepState {
                     cue,
                     timing: None,
+                    shapes: step_shapes,
                 },
             );
         } else {
             if step_index >= len {
                 return Err(format!("INVALID_CHASE_STEP: step {step} di luar rentang 1..{len}"));
             }
-            let cue = self.capture_slot();
-            self.pages[page][index].chase_steps[step_index].cue = cue;
+            let mut cue = self.capture_slot();
+            let step_shapes = std::mem::take(&mut cue.shapes);
+            let step = &mut self.pages[page][index].chase_steps[step_index];
+            step.cue = cue;
+            step.shapes = step_shapes;
         }
         self.chase_runtime[page][index] = None;
         Ok(())
@@ -2085,6 +2376,7 @@ impl EngineState {
         let page = self.page_index();
         let step_index = self.chase_step_index(page, index, step)?;
         let cue = self.pages[page][index].chase_steps[step_index].cue.clone();
+        let step_shapes = self.pages[page][index].chase_steps[step_index].shapes.clone();
         for (fixture_index, fixture) in self.fixtures.iter_mut().enumerate() {
             for channel in 0..fixture.programmer.len() {
                 if cue.masked(fixture_index, channel) {
@@ -2092,6 +2384,7 @@ impl EngineState {
                 }
             }
         }
+        self.load_slot_shapes_live(&step_shapes);
         Ok(())
     }
 
@@ -2120,6 +2413,31 @@ impl EngineState {
         Ok(())
     }
 
+    fn load_slot_shapes_live(&mut self, shapes: &[SlotShapeState]) {
+        for shape in shapes {
+            if let Some(existing) = self
+                .shapes
+                .iter_mut()
+                .find(|existing| existing.kind == shape.kind && existing.targets == shape.targets)
+            {
+                existing.params = shape.params.clone();
+                existing.playing = true;
+                continue;
+            }
+            if self.shapes.len() >= MAX_SHAPES {
+                continue;
+            }
+            let next_id = (1..=MAX_SHAPES as u8)
+                .find(|id| !self.shapes.iter().any(|existing| existing.id == *id))
+                .unwrap_or(1);
+            let mut state = ShapeState::new(next_id, &shape.kind, shape.params.clone());
+            state.playing = true;
+            state.targets = shape.targets.clone();
+            self.shapes.push(state);
+            self.shapes.sort_by_key(|existing| existing.id);
+        }
+    }
+
     fn capture_slot(&self) -> SlotState {
         let mut slot = SlotState::blank();
         let resolved = self.resolved_all();
@@ -2141,6 +2459,19 @@ impl EngineState {
                 }
             }
         }
+        slot.shapes = self
+            .shapes
+            .iter()
+            .filter(|shape| shape.playing)
+            .map(|shape| SlotShapeState {
+                kind: shape.kind.clone(),
+                params: shape.params.clone(),
+                targets: shape.targets.clone(),
+                size_static: false,
+                speed_static: false,
+            })
+            .take(MAX_SHAPES)
+            .collect();
         slot
     }
 
@@ -2151,7 +2482,22 @@ impl EngineState {
             return;
         }
         let captured = self.capture_slot();
+        let captured_shapes = captured.shapes.clone();
         let slot = &mut self.pages[page][target];
+        for shape in captured_shapes {
+            let signature = shape.signature();
+            if let Some(existing) = slot
+                .shapes
+                .iter_mut()
+                .find(|existing| existing.signature() == signature)
+            {
+                existing.kind = shape.kind;
+                existing.params = shape.params;
+                existing.targets = shape.targets;
+            } else if slot.shapes.len() < MAX_SHAPES {
+                slot.shapes.push(shape);
+            }
+        }
         for fixture in 0..FIXTURE_COUNT {
             for channel in 0..MAX_CHANNELS_PER_FIXTURE {
                 if captured.mask[fixture][channel] {
@@ -2231,20 +2577,21 @@ impl EngineState {
                 if !self.recorded[page][target] {
                     return Err(format!("EMPTY_SLOT: slot {} belum direkam", target + 1));
                 }
-                let stored = {
+                let (stored, stored_shapes) = {
                     let slot_state = &self.pages[page][target];
                     if slot_state.kind == SlotKind::Chase {
                         let step_index = self.chase_runtime[page][target]
                             .as_ref()
                             .map(|runtime| runtime.step)
                             .unwrap_or(0);
-                        slot_state
-                            .chase_steps
-                            .get(step_index)
-                            .map(|step| step.cue.clone())
-                            .unwrap_or_else(|| slot_state.clone())
+                        let step = slot_state.chase_steps.get(step_index);
+                        (
+                            step.map(|step| step.cue.clone())
+                                .unwrap_or_else(|| slot_state.clone()),
+                            step.map(|step| step.shapes.clone()).unwrap_or_default(),
+                        )
                     } else {
-                        slot_state.clone()
+                        (slot_state.clone(), slot_state.shapes.clone())
                     }
                 };
                 for (index, fixture) in self.fixtures.iter_mut().enumerate() {
@@ -2254,6 +2601,7 @@ impl EngineState {
                         }
                     }
                 }
+                self.load_slot_shapes_live(&stored_shapes);
             }
             "copy" | "move" => {
                 let target = require_slot(slot, &action)?;
@@ -2294,6 +2642,15 @@ impl EngineState {
                 let page = self.page_index();
                 self.levels[page][target] = 0;
                 self.sync_playback_runtime(page, target);
+            }
+            "off_fixture" => {
+                self.off_selected_fixtures()?;
+            }
+            "off_channel" => {
+                let channel = source.ok_or_else(|| {
+                    "INVALID_CHANNEL: source wajib diisi untuk off channel".to_string()
+                })?;
+                self.off_channel(u16::from(channel))?;
             }
             "select_all" => {
                 self.active_group = 0;
@@ -2420,6 +2777,17 @@ impl EngineState {
                                 .map(|step| StoredChaseStep {
                                     fixtures: Self::stored_cue(&step.cue),
                                     timing: step.timing.clone(),
+                                    shapes: step
+                                        .shapes
+                                        .iter()
+                                        .map(|shape| StoredSlotShape {
+                                            kind: shape.kind.clone(),
+                                            params: shape.params.clone(),
+                                            targets: shape.targets.clone(),
+                                            size_static: shape.size_static,
+                                            speed_static: shape.speed_static,
+                                        })
+                                        .collect(),
                                 })
                                 .collect(),
                             timing: if slot.timing == SceneTiming::default() {
@@ -2437,6 +2805,17 @@ impl EngineState {
                             } else {
                                 None
                             },
+                            shapes: slot
+                                .shapes
+                                .iter()
+                                .map(|shape| StoredSlotShape {
+                                    kind: shape.kind.clone(),
+                                    params: shape.params.clone(),
+                                    targets: shape.targets.clone(),
+                                    size_static: shape.size_static,
+                                    speed_static: shape.speed_static,
+                                })
+                                .collect(),
                         })
                         .collect()
                 })
@@ -2503,12 +2882,26 @@ impl EngineState {
                                 slot.chase_timing = stored.chase_timing.clone().unwrap_or_default();
                                 slot.chase_options =
                                     stored.chase_options.clone().unwrap_or_default();
+                                let to_stored = |shapes: &[StoredSlotShape]| -> Vec<SlotShapeState> {
+                                    shapes
+                                        .iter()
+                                        .map(|shape| SlotShapeState {
+                                            kind: shape.kind.clone(),
+                                            params: shape.params.clone(),
+                                            targets: shape.targets.clone(),
+                                            size_static: shape.size_static,
+                                            speed_static: shape.speed_static,
+                                        })
+                                        .collect()
+                                };
+                                slot.shapes = to_stored(&stored.shapes);
                                 slot.chase_steps = stored
                                     .chase_steps
                                     .iter()
                                     .map(|step| ChaseStepState {
                                         cue: Self::slot_from_stored(&step.fixtures),
                                         timing: step.timing.clone(),
+                                        shapes: to_stored(&step.shapes),
                                     })
                                     .collect();
                                 slot
@@ -3045,6 +3438,119 @@ mod tests {
         state.advance_timers(500);
         assert_eq!(state.resolved_all()[0][2], 50);
         assert_eq!(state.resolved_all()[0][3], 164);
+    }
+
+    fn state_with_playing_circle() -> EngineState {
+        let mut state = state_with_patch();
+        state.toggle_fixture(1).unwrap();
+        state.set_channel_fader(3, 100).unwrap();
+        state.add_shape("Circle", ShapeParams::default()).unwrap();
+        let shape_id = state.shapes.last().unwrap().id;
+        state.shapes.last_mut().unwrap().targets = vec![0];
+        state.shape_play_id(shape_id, true).unwrap();
+        state.advance_timers(250);
+        state
+    }
+
+    #[test]
+    fn scene_record_captures_playing_shape_into_slot() {
+        let mut state = state_with_playing_circle();
+        state.console_action("record", Some(1), None).unwrap();
+        assert_eq!(state.pages[0][0].shapes.len(), 1);
+        assert_eq!(state.pages[0][0].shapes[0].kind, "Circle");
+        assert_eq!(state.pages[0][0].shapes[0].targets, vec![0]);
+
+        let shape_id = state.shapes[0].id;
+        state.delete_shape(shape_id).unwrap();
+        state.console_action("clear", None, None).unwrap();
+        state.set_playback(1, u16::MAX).unwrap();
+        let first = state.resolved_all()[0][3];
+        state.advance_timers(400);
+        let second = state.resolved_all()[0][3];
+        state.advance_timers(400);
+        let third = state.resolved_all()[0][3];
+        assert!(
+            first != second || second != third,
+            "shape slot harus menggerakkan pan fixture 1"
+        );
+    }
+
+    #[test]
+    fn timed_slot_shape_starts_smaller_than_static_shape() {
+        let mut timed = state_with_playing_circle();
+        timed.console_action("record", Some(1), None).unwrap();
+        let shape_id = timed.shapes[0].id;
+        timed.delete_shape(shape_id).unwrap();
+        timed.console_action("clear", None, None).unwrap();
+        timed
+            .set_scene_timing(
+                1,
+                SceneTiming {
+                    mode: 1,
+                    hw_ms: 0,
+                    hf_ms: 0,
+                    lw_ms: 0,
+                    lf_ms: 1000,
+                },
+            )
+            .unwrap();
+        timed.set_playback(1, u16::MAX).unwrap();
+        timed.advance_timers(250);
+        let timed_pan = timed.resolved_all()[0][3];
+
+        let mut statik = state_with_playing_circle();
+        statik.console_action("record", Some(1), None).unwrap();
+        let shape_id = statik.shapes[0].id;
+        statik.delete_shape(shape_id).unwrap();
+        statik.console_action("clear", None, None).unwrap();
+        statik
+            .set_slot_shape_playback(1, 0, true, true)
+            .unwrap();
+        statik.set_playback(1, u16::MAX).unwrap();
+        statik.advance_timers(250);
+        let static_pan = statik.resolved_all()[0][3];
+
+        let center = 128i32;
+        assert!(
+            (i32::from(static_pan) - center).abs() > (i32::from(timed_pan) - center).abs(),
+            "static ({static_pan}) harus lebih jauh dari pusat daripada timed ({timed_pan})"
+        );
+    }
+
+    #[test]
+    fn chase_step_shape_runs_during_chase_playback() {
+        let mut state = state_with_playing_circle();
+        state.record_chase_step(1).unwrap();
+        assert_eq!(state.pages[0][0].chase_steps[0].shapes.len(), 1);
+        let shape_id = state.shapes[0].id;
+        state.delete_shape(shape_id).unwrap();
+        state.console_action("clear", None, None).unwrap();
+        state.set_playback(1, u16::MAX).unwrap();
+        let first = state.resolved_all()[0][3];
+        state.advance_timers(400);
+        let second = state.resolved_all()[0][3];
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn wipe_playback_clears_slots_but_keeps_patch() {
+        let mut state = state_with_playing_circle();
+        state.console_action("record", Some(1), None).unwrap();
+        state.wipe_playback();
+        assert!(!state.recorded[0][0]);
+        assert!(state.pages[0][0].shapes.is_empty());
+        assert_eq!(state.fixtures[0].footprint(), 19);
+        state.wipe_all();
+        assert_eq!(state.page_count, 5);
+        assert!(!state.recorded.iter().flatten().any(|recorded| *recorded));
+    }
+
+    #[test]
+    fn playback_on_empty_slot_is_rejected() {
+        let mut state = state_with_patch();
+        assert!(state.set_playback(3, u16::MAX).is_err());
+        assert_eq!(state.levels[0][2], 0);
+        state.set_playback(3, 0).unwrap();
     }
 }
 

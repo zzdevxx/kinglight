@@ -7,6 +7,7 @@ import { StagePreview } from "./components/StagePreview";
 import { useKinglight } from "./hooks/useKinglight";
 import { commands } from "./ipc";
 import { HOME_VIEW, viewBack, type DisplayView, type EncoderPair } from "./lib/console";
+import { categoryForKind } from "./lib/shapes";
 import { formatError } from "./lib/format";
 import { getSelectedShape } from "./types";
 
@@ -96,6 +97,14 @@ export default function App() {
   const handleSlot = useCallback(
     (slot: number) => {
       if (view.kind === "record") {
+        const frameNow = kinglight.frame;
+        if (
+          frameNow?.recordedSlots?.[slot - 1] &&
+          frameNow.playbackKinds?.[slot - 1] === "scene"
+        ) {
+          applyView({ kind: "record-choice", slot });
+          return;
+        }
         dispatch("record", slot);
         applyView(HOME_VIEW);
         return;
@@ -126,18 +135,35 @@ export default function App() {
       return;
     }
     if (view.kind === "operation-pick") {
-      document.querySelector<HTMLButtonElement>('[aria-label="Copy atau Include"] button')?.focus();
+      applyView({ kind: "operation", action: "copy" });
       return;
     }
     if (view.kind === "shape-menu" || view.kind === "shape-category") {
-      applyView({ kind: "shape-edit", category: "Tilt/Pan" });
+      const kind = kinglight.frame ? getSelectedShape(kinglight.frame)?.kind : undefined;
+      applyView({ kind: "shape-edit", category: kind ? categoryForKind(kind) : "Tilt/Pan" });
       return;
     }
     if (view.kind === "shape-edit") {
       applyView({ kind: "shape-params", category: view.category });
       return;
     }
-    if (view.kind === "shape-params") {
+    if (view.kind === "record-chase") {
+      kinglight.notify("error", "Pilih slot chase pada panel konsol.");
+      return;
+    }
+    if (view.kind === "record-choice") {
+      kinglight.notify("error", "Pilih MERGE SCENE atau REPLACE SCENE.");
+      return;
+    }
+    if (view.kind === "patch") {
+      kinglight.notify("error", "Pilih unit, alamat DMX, lalu profil pada menu patch.");
+      return;
+    }
+    if (view.kind === "off") {
+      dispatch("off_fixture");
+      return;
+    }
+    if (view.kind === "shape-params" || view.kind === "shape-list") {
       if (kinglight.frame) {
         const active = getSelectedShape(kinglight.frame)?.playing ?? false;
         const shapeId = getSelectedShape(kinglight.frame)?.id;
@@ -148,7 +174,7 @@ export default function App() {
       return;
     }
     if (view.kind === "time") {
-      applyView(HOME_VIEW);
+      // ENTER pada view time ditangani DisplayPanel: commit draft lalu kembali ke home.
       return;
     }
     if (view.kind === "setup") {

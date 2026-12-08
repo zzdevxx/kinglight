@@ -22,6 +22,8 @@ export function ShowManager({
   const [name, setName] = useState("");
   const [selected, setSelected] = useState("");
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [confirmOverwrite, setConfirmOverwrite] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   useEffect(() => {
     if (shows.length === 0) {
@@ -37,10 +39,40 @@ export function ShowManager({
       setFeedback("Enter a show name before saving.");
       return;
     }
+    const stem = trimmed.replace(/\.kinglight$/i, "");
+    if (shows.includes(stem) && !confirmOverwrite) {
+      setConfirmOverwrite(true);
+      setFeedback(`Show "${stem}" already exists. Click Save again to overwrite it.`);
+      return;
+    }
     const path = await run("save-show", () => commands.saveShow(trimmed));
     if (path) {
+      setConfirmOverwrite(false);
       setFeedback(`Saved to ${path}`);
       notify("ok", "Show saved.");
+      await refreshShows();
+    }
+  };
+
+  const remove = async () => {
+    if (!selected) {
+      setFeedback("Select a saved show first.");
+      return;
+    }
+    if (frame.output.armed) {
+      setFeedback("Stop output before deleting a show.");
+      return;
+    }
+    if (!confirmDelete) {
+      setConfirmDelete(true);
+      setFeedback(`Delete "${selected}" permanently? Click Delete again to confirm.`);
+      return;
+    }
+    const result = await run("delete-show", () => commands.deleteShow(selected));
+    if (result !== undefined) {
+      setConfirmDelete(false);
+      setFeedback(`Deleted ${selected}.`);
+      notify("ok", "Show deleted.");
       await refreshShows();
     }
   };
@@ -86,16 +118,20 @@ export function ShowManager({
             className="field"
             value={name}
             placeholder="show name"
-            onChange={(event) => setName(event.target.value)}
+            onChange={(event) => {
+              setName(event.target.value);
+              setConfirmOverwrite(false);
+            }}
           />
         </label>
         <button
           type="button"
           className="btn"
           disabled={busy !== null || !name.trim()}
+          aria-pressed={confirmOverwrite}
           onClick={() => void save()}
         >
-          Save
+          {confirmOverwrite ? "Overwrite?" : "Save"}
         </button>
       </div>
 
@@ -105,7 +141,10 @@ export function ShowManager({
           <select
             className="field"
             value={selected}
-            onChange={(event) => setSelected(event.target.value)}
+            onChange={(event) => {
+              setSelected(event.target.value);
+              setConfirmDelete(false);
+            }}
           >
             <option value="">No show selected</option>
             {shows.map((show) => (
@@ -120,6 +159,15 @@ export function ShowManager({
           onClick={() => void load()}
         >
           Load
+        </button>
+        <button
+          type="button"
+          className="btn"
+          disabled={busy !== null || !selected}
+          aria-pressed={confirmDelete}
+          onClick={() => void remove()}
+        >
+          {confirmDelete ? "Confirm delete" : "Delete"}
         </button>
       </div>
 
