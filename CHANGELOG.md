@@ -1,5 +1,41 @@
 # Changelog Kinglight
 
+## 0.5.1
+
+Rilis perbaikan dari audit celah bug dan keamanan menyeluruh terhadap engine Rust, output Art-Net, antarmuka desktop, dan portal pada v0.5.0. Dua temuan berasal dari audit statis independen (subagent quality-guardian) dan diverifikasi ulang di kode sebelum perbaikan.
+
+### Diperbaiki
+
+- Patch dengan alamat DMX mulai besar tidak lagi lolos validasi karena overflow u16. Alamat di luar 1..256 kini ditolak sebelum perhitungan rentang dilakukan.
+- Flash playback kini mengembalikan level fader slot sebelumnya saat tombol dilepas. Sebelumnya pelepasan flash selalu mengosongkan level dan mematikan playback yang sedang berjalan pada slot itu.
+- Klik singkat tombol slot playback kini memakai toggle atomik di engine. Sebelumnya toggle membaca level dari frame terakhir yang dapat tertinggal dari perintah flash, sehingga hasil klik cepat bergantung pada waktu tiba frame.
+- Flash yang ditahan bersamaan pada beberapa slot (multi-touch) kini dilacak per slot dan perintah flash per slot dijalankan berurutan. Sebelumnya satu referensi flash global dapat membuat slot pertama tertinggal menyala.
+- Penghapusan show yang berhasil kini menampilkan umpan balik dan memperbarui daftar show. Sebelumnya jalur sukses tidak pernah tercapai karena command penghapusan mengembalikan void.
+- Konfirmasi timpa show pada Show Manager kini dibandingkan tanpa membedakan huruf besar dan kecil, mengikuti sifat filesystem Windows.
+- Navigasi setelah Record, Record Chase Step, operasi slot, dan pilihan Merge/Replace kini menunggu hasil command. Kegagalan tidak lagi berpindah ke tampilan home seolah berhasil.
+- Perintah encoder (pan/tilt dan parameter shape) kini diserialkan di frontend agar perintah absolut shape tidak tertukar urutannya oleh invoke yang tiba tidak berurutan.
+- Tombol blackout memakai toggle atomik di engine, sehingga klik cepat dua kali tidak lagi mengirim nilai absolut yang sama dua kali.
+- `shape_play` tanpa shape terpilih yang valid kini mengembalikan error dan menampilkan pemberitahuan, bukan diam-diam tidak berbuat apa pun.
+- Label shape untuk nama di luar daftar kini memeriksa kepemilikan kunci sendiri, sehingga nama seperti "toString" tidak lagi dianggap label bawaan.
+
+### Keamanan
+
+- Show file dengan profil yang memakai ID profil bawaan tetapi definisi kanal berbeda kini ditolak saat validasi. Sebelumnya show semacam itu lolos validasi, engine memakai footprint profil bawaan, lalu indexing shape dapat panic dan pada build release berubah menjadi abort proses. Akses shape dan langkah chase juga diberi pengaman indeks tambahan sebagai pertahanan kedua.
+- Fixture tanpa profil wajib tidak memiliki nilai kanal, shape aktif wajib memiliki minimal satu target, dan parameter shape hasil clamp validator kini diterapkan ke dokumen saat show dimuat.
+- Penyimpanan show memakai nama file temporer unik per proses dengan `create_new`, dan pembacaan show dibatasi 10 MiB selama proses baca, bukan hanya pemeriksaan metadata awal.
+- Stop output Art-Net kini selalu membersihkan socket walaupun pengiriman stop frame gagal, dan loop pengiriman periodik memeriksa status armed sebelum mengirim frame. Sebelumnya socket yang tertinggal dapat terus mengirim frame pertunjukan setelah UI menunjukkan output berhenti.
+- Target Art-Net kini hanya menerima alamat loopback, jaringan privat, link-local, multicast, atau broadcast pada port 6454, dan resolusi DNS dilakukan di luar kunci status output.
+- `load_show` memeriksa ulang status armed tepat sebelum show diterapkan, menutup jendela waktu antara pemeriksaan awal dan penggantian engine.
+- Aplikasi desktop kini memakai Content Security Policy yang membatasi script, style, gambar, font, koneksi, dan frame ke sumber aplikasi sendiri. Sebelumnya CSP nonaktif total.
+- Portal kini mengikat nama artefak, tag rilis, URL aset, dan SHA-256 satu sama lain (URL aset wajib berakhiran `.exe` atau `.zip` dan cocok dengan tag serta nama berkas; `releaseUrl` dan `notesUrl` wajib menunjuk tag yang sama). Hasil merge payload worker divalidasi ulang per artefak dan dikunci ke snapshot repo untuk tag yang sama, jumlah artefak dibatasi 16, ukuran body respons dibatasi 2.000.000 karakter, dan halaman portal memakai meta CSP.
+
+### Batas v0.5.1
+
+- Pembatasan target Art-Net pada rilis ini hanya menerima jaringan lokal dan port 6454. Target berupa alamat IP publik kini ditolak dengan pesan konfigurasi tidak valid.
+- Pilihan bahasa CN/EN (manual 9.2) tetap belum tersedia.
+- Pemilihan NIC Art-Net tetap berupa teks hostname/IP yang di-resolve engine.
+- Art-Net hanya teruji ke receiver loopback; node fisik belum teruji. Installer tidak ditandatangani.
+
 ## 0.5.0
 
 Rilis ini menutup selisih fungsi terhadap manual KK-256A hasil audit tombol per tombol. Semua tombol pada panel kini terhubung ke engine yang bekerja.
