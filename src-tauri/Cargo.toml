@@ -1,6 +1,6 @@
 [package]
 name = "kinglight"
-version = "0.4.0"
+version = "0.4.1"
 description = "Kinglight desktop console and Art-Net output engine"
 authors = ["zzdevxx"]
 edition = "2024"

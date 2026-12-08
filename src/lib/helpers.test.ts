@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyEncoderStep,
+  clampPanelHeight,
   clampPanelPosition,
   encoderDisplayValue,
   encoderPlateValue,
@@ -33,13 +34,23 @@ import {
 import { SHAPE_KINDS } from "../types";
 
 describe("panel position", () => {
-  it("clamps a dragged console panel inside the viewport", () => {
+  it("lets the panel slide down until only a 64px strip stays visible to open the preview", () => {
     expect(
       clampPanelPosition({ x: -20, y: 9999 }, { width: 1000, height: 700 }, { width: 300, height: 500 }),
-    ).toEqual({ x: 0, y: 200 });
+    ).toEqual({ x: -20, y: 636 });
     expect(
       clampPanelPosition({ x: 5000, y: -1 }, { width: 1000, height: 700 }, { width: 300, height: 500 }),
-    ).toEqual({ x: 700, y: 0 });
+    ).toEqual({ x: 840, y: 0 });
+    expect(
+      clampPanelPosition({ x: -9999, y: 9999 }, { width: 1000, height: 700 }, { width: 300, height: 500 }),
+    ).toEqual({ x: -140, y: 636 });
+  });
+
+  it("clamps panel height between the minimum and the viewport height", () => {
+    expect(clampPanelHeight(10, 700)).toBe(240);
+    expect(clampPanelHeight(9999, 700)).toBe(700);
+    expect(clampPanelHeight(100, 200)).toBe(240);
+    expect(clampPanelHeight(400, 700)).toBe(400);
   });
 });
 

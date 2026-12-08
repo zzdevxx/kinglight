@@ -8,6 +8,7 @@ import { DisplayPanel } from "./DisplayPanel";
 import { EncoderDeck } from "./EncoderDeck";
 import { commands } from "../ipc";
 import {
+  clampPanelHeight,
   clampPanelPosition,
   pageNumbers,
   type DisplayView,
@@ -80,6 +81,7 @@ export function ConsolePanel({
   const recorded = frame.recordedSlots ?? [];
   const pages = pageNumbers(frame.pageCount ?? 5);
   const [panelPos, setPanelPos] = useState<PanelPosition | null>(null);
+  const [panelHeight, setPanelHeight] = useState<number | null>(null);
   const dragRef = useRef<{
     pointerId: number;
     startX: number;
@@ -88,7 +90,14 @@ export function ConsolePanel({
     width: number;
     height: number;
   } | null>(null);
-  const deckStyle = panelPos ? { left: panelPos.x, top: panelPos.y } : undefined;
+  const resizeRef = useRef<{ pointerId: number; startY: number; originHeight: number } | null>(
+    null,
+  );
+  const deckStyle = {
+    ...(panelPos ? { left: panelPos.x, top: panelPos.y } : undefined),
+    ...(panelHeight !== null ? { height: panelHeight } : undefined),
+  };
+  const hasDeckStyle = panelPos !== null || panelHeight !== null;
   const pressPlayback = (slot: number) => {
     const chase = frame.chases?.find((item) => item.slot === slot);
     if (chase?.waitingLink || chase?.finished) {
@@ -156,6 +165,45 @@ export function ConsolePanel({
       ),
     );
   };
+  const onResizePointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (event.button !== 0) return;
+    const rect = event.currentTarget.closest(".console-deck")?.getBoundingClientRect();
+    if (!rect) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    resizeRef.current = {
+      pointerId: event.pointerId,
+      startY: event.clientY,
+      originHeight: panelHeight ?? rect.height,
+    };
+  };
+  const onResizePointerMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const resize = resizeRef.current;
+    if (!resize || resize.pointerId !== event.pointerId) return;
+    setPanelHeight(
+      clampPanelHeight(
+        resize.originHeight + event.clientY - resize.startY,
+        window.innerHeight,
+      ),
+    );
+  };
+  const endResizeDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (resizeRef.current?.pointerId !== event.pointerId) return;
+    resizeRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
+  const onResizeKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const rect = event.currentTarget.closest(".console-deck")?.getBoundingClientRect();
+    if (!rect) return;
+    event.preventDefault();
+    const step = event.shiftKey ? 24 : 8;
+    const delta = event.key === "ArrowDown" ? step : -step;
+    setPanelHeight(
+      clampPanelHeight((panelHeight ?? rect.height) + delta, window.innerHeight),
+    );
+  };
 
   const sendByte = (attribute: string, byte: number) => {
     void run(attribute, () => commands.setFader(attribute, byte * 257));
@@ -167,7 +215,7 @@ export function ConsolePanel({
     <section
       className={`console-deck${compact ? " is-compact" : ""}`}
       aria-label="Konsol Kinglight"
-      style={deckStyle}
+      style={hasDeckStyle ? deckStyle : undefined}
     >
       <button
         type="button"
@@ -180,6 +228,22 @@ export function ConsolePanel({
         onPointerCancel={endHandleDrag}
         onKeyDown={onHandleKeyDown}
         onDoubleClick={() => setPanelPos(null)}
+      >
+        <span aria-hidden="true" />
+        <span aria-hidden="true" />
+        <span aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        className="kl-resize-handle"
+        aria-label="Ubah tinggi panel konsol. Seret ke atas atau bawah, tombol panah mengubah tinggi, klik ganda mengembalikan tinggi bawaan."
+        title="Seret untuk ubah tinggi panel"
+        onPointerDown={onResizePointerDown}
+        onPointerMove={onResizePointerMove}
+        onPointerUp={endResizeDrag}
+        onPointerCancel={endResizeDrag}
+        onKeyDown={onResizeKeyDown}
+        onDoubleClick={() => setPanelHeight(null)}
       >
         <span aria-hidden="true" />
         <span aria-hidden="true" />

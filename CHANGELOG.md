@@ -1,5 +1,12 @@
 # Changelog Kinglight
 
+## 0.4.1
+
+### Diperbaiki
+
+- Panel konsol kini dapat digeser turun sampai hanya strip gagang 64px yang tersisa di layar, sehingga panggung preview dapat dibuka penuh tanpa panel menutupi bagian bawah layar. Sebelumnya clamp posisi membatasi panel tetap sepenuhnya di dalam viewport; pada mode penuh panel tidak bisa digeser turun sama sekali.
+- Panel konsol mendapat grip resize di tepi bawah: seret ke atas atau bawah, atau fokuskan grip lalu pakai tombol panah atas/bawah (Shift untuk langkah besar). Tinggi minimum 240px, klik ganda mengembalikan tinggi bawaan.
+
 ## 0.4.0
 
 ### Ditambahkan

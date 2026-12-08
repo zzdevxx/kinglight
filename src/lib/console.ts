@@ -63,17 +63,26 @@ export interface PanelPosition {
   y: number;
 }
 
+export const PANEL_VISIBLE_STRIP = 64;
+export const PANEL_VISIBLE_STRIP_X = 160;
+export const PANEL_MIN_HEIGHT = 240;
+
 export function clampPanelPosition(
   value: PanelPosition,
   viewport: { width: number; height: number },
   panel: { width: number; height: number },
 ): PanelPosition {
-  const maxX = Math.max(0, viewport.width - panel.width);
-  const maxY = Math.max(0, viewport.height - panel.height);
+  const minX = -(panel.width - PANEL_VISIBLE_STRIP_X);
+  const maxX = viewport.width - PANEL_VISIBLE_STRIP_X;
+  const maxY = Math.max(0, viewport.height - PANEL_VISIBLE_STRIP);
   return {
-    x: Math.round(clamp(value.x, 0, maxX)),
+    x: Math.round(clamp(value.x, minX, maxX)),
     y: Math.round(clamp(value.y, 0, maxY)),
   };
+}
+
+export function clampPanelHeight(height: number, viewportHeight: number): number {
+  return Math.round(clamp(height, PANEL_MIN_HEIGHT, Math.max(PANEL_MIN_HEIGHT, viewportHeight)));
 }
 
 export function nextEncoderPair(pair: EncoderPair): EncoderPair {

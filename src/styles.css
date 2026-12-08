@@ -215,6 +215,45 @@ select {
   outline-offset: -2px;
 }
 
+.kl-resize-handle {
+  position: absolute;
+  z-index: 30;
+  bottom: 0;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 72px;
+  height: 12px;
+  padding: 0;
+  transform: translateX(-50%);
+  border: 0;
+  border-radius: 6px 6px 0 0;
+  background: rgb(9 27 86 / 82%);
+  cursor: ns-resize;
+}
+
+.kl-resize-handle span {
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--sky);
+}
+
+.kl-resize-handle:hover:not(:disabled) {
+  background: #12306f;
+}
+
+.kl-resize-handle:active:not(:disabled) {
+  background: #24489e;
+}
+
+.kl-resize-handle:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: -2px;
+}
+
 .kl-time-fields {
   display: grid;
   grid-template-columns: 1fr 1fr;
