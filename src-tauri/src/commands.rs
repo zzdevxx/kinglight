@@ -312,6 +312,63 @@ pub async fn clear_chase(
 }
 
 #[tauri::command]
+pub async fn set_channel_merge_mode(
+    state: State<'_, Arc<Runtime>>,
+    slot: u8,
+    channel: u16,
+    mode: u8,
+) -> Result<FrameSnapshot, String> {
+    mutate(&state, move |engine| {
+        engine.set_channel_merge_mode(slot, channel, mode)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_channel_slope(
+    state: State<'_, Arc<Runtime>>,
+    slot: u8,
+    channel: u16,
+    slope: u8,
+) -> Result<FrameSnapshot, String> {
+    mutate(&state, move |engine| engine.set_channel_slope(slot, channel, slope)).await
+}
+
+#[tauri::command]
+pub async fn merge_chase_step(
+    state: State<'_, Arc<Runtime>>,
+    slot: u8,
+    step: u8,
+) -> Result<FrameSnapshot, String> {
+    mutate(&state, move |engine| engine.merge_chase_step(slot, step)).await
+}
+
+#[tauri::command]
+pub async fn connect_chase(
+    state: State<'_, Arc<Runtime>>,
+    slot: u8,
+) -> Result<FrameSnapshot, String> {
+    mutate(&state, move |engine| engine.connect_chase(slot)).await
+}
+
+#[tauri::command]
+pub async fn set_chase_tempo(
+    state: State<'_, Arc<Runtime>>,
+    slot: u8,
+    tempo: f64,
+) -> Result<FrameSnapshot, String> {
+    mutate(&state, move |engine| engine.set_chase_tempo(slot, tempo)).await
+}
+
+#[tauri::command]
+pub async fn save_chase_speed(
+    state: State<'_, Arc<Runtime>>,
+    slot: u8,
+) -> Result<FrameSnapshot, String> {
+    mutate(&state, move |engine| engine.save_chase_speed(slot)).await
+}
+
+#[tauri::command]
 pub async fn set_slot_shape_playback(
     state: State<'_, Arc<Runtime>>,
     slot: u8,

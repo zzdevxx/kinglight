@@ -3,10 +3,12 @@ import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent }
 import { commands } from "../ipc";
 import {
   applyEncoderStep,
+  chaseTempoStep,
   encoderDisplayValue,
   encoderPlateValue,
   encoderTargetLabel,
   encoderTargets,
+  formatTempoPercent,
   nextEncoderPair,
   type EncoderPair,
   type EncoderTarget,
@@ -57,12 +59,26 @@ export function EncoderDeck({ frame, run, pair, onPair }: EncoderDeckProps) {
   const repeatAccRef = useRef(0);
   const repeatTargetRef = useRef<EncoderTarget | null>(null);
   const selected = frame.fixtures.find((fixture) => fixture.selected);
+  const connectedChase =
+    frame.chases?.find((chase) => chase.connected && chase.playing) ??
+    frame.chases?.find((chase) => chase.connected);
+  const tempoActive = pair === "size-speed" && connectedChase?.playing === true;
+  const tempoRef = useRef(1);
+  const tempoPendingRef = useRef(0);
 
   useEffect(() => {
     if (pendingShapeCountRef.current === 0) {
       shapeParamsRef.current = selectedShape?.params ?? defaultShapeParams();
     }
   }, [selectedShape]);
+
+  useEffect(() => {
+    if (tempoPendingRef.current === 0) {
+      tempoRef.current = connectedChase?.tempo ?? 1;
+    }
+    // connectedChase adalah objek snapshot baru tiap frame; tempo dan slot yang menjadi kunci.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connectedChase?.slot, connectedChase?.tempo]);
   const targets = encoderTargets(pair);
 
   const valueFor = (axis: "a" | "b") => {
@@ -73,14 +89,35 @@ export function EncoderDeck({ frame, run, pair, onPair }: EncoderDeckProps) {
       pendingShapeCountRef.current > 0
         ? shapeParamsRef.current
         : (selectedShape?.params ?? defaultShapeParams());
+    if (axis === "b" && tempoActive && connectedChase) {
+      return {
+        target,
+        label: "TEMPO",
+        ariaText: `Tempo chase ${formatTempoPercent(connectedChase.tempo)}`,
+        plateText: String(Math.round(connectedChase.tempo * 100)),
+      };
+    }
     return {
       target,
+      label: encoderTargetLabel(target),
       ariaText: encoderDisplayValue(target, params, pan, tilt),
       plateText: encoderPlateValue(target, params, pan, tilt),
     };
   };
 
   const emit = (axis: "a" | "b", sign: 1 | -1) => {
+    if (axis === "b" && tempoActive && connectedChase) {
+      const nextTempo = chaseTempoStep(tempoRef.current, sign, frame.encoderMode);
+      tempoRef.current = nextTempo;
+      tempoPendingRef.current += 1;
+      const slot = connectedChase.slot;
+      void enqueue(() =>
+        run("chase-tempo", () => commands.setChaseTempo(slot, nextTempo)).finally(() => {
+          tempoPendingRef.current = Math.max(0, tempoPendingRef.current - 1);
+        }),
+      );
+      return;
+    }
     const target = axis === "a" ? targets[0] : targets[1];
     if (target === "pan" || target === "tilt") {
       if (!selected) return;
@@ -154,8 +191,8 @@ export function EncoderDeck({ frame, run, pair, onPair }: EncoderDeckProps) {
       <div className="encoder-plate">
         <div className="encoder-body">
           {(["a", "b"] as const).map((axis) => {
-            const { target, ariaText, plateText } = valueFor(axis);
-            const maximum = maximumFor(target);
+            const { target, label, ariaText, plateText } = valueFor(axis);
+            const maximum = axis === "b" && tempoActive ? 400 : maximumFor(target);
             const numeric = numericValue(plateText);
             const rotation = clamp(numeric / maximum, 0, 1) * 270 - 135;
             const disabled = (target === "pan" || target === "tilt") && !selected;
@@ -167,7 +204,7 @@ export function EncoderDeck({ frame, run, pair, onPair }: EncoderDeckProps) {
                   className="encoder-knob"
                   title="Seret horizontal, roda mouse, atau tombol panah untuk memutar encoder"
                   disabled={disabled}
-                  aria-label={`Encoder ${axis.toUpperCase()} ${encoderTargetLabel(target)}`}
+                  aria-label={`Encoder ${axis.toUpperCase()} ${label}`}
                   aria-valuemin={0}
                   aria-valuemax={maximum}
                   aria-valuenow={numeric}
@@ -195,7 +232,7 @@ export function EncoderDeck({ frame, run, pair, onPair }: EncoderDeckProps) {
                 <div className="encoder-caption">
                   <span className="encoder-axis">{axis.toUpperCase()}</span>
                   <output className="encoder-value num">
-                    {`${encoderTargetLabel(target)} : ${plateText}`}
+                    {label === "TEMPO" ? `${label} : ${plateText}%` : `${label} : ${plateText}`}
                   </output>
                 </div>
               </div>

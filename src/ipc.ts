@@ -85,6 +85,24 @@ export const commands = {
 
   clearChase: (slot: number) => invoke<FrameSnapshot>("clear_chase", { slot }),
 
+  setChannelMergeMode: (slot: number, channel: number, mode: number) =>
+    invoke<FrameSnapshot>("set_channel_merge_mode", { slot, channel, mode }),
+
+  setChannelSlope: (slot: number, channel: number, slope: number) =>
+    invoke<FrameSnapshot>("set_channel_slope", { slot, channel, slope }),
+
+  mergeChaseStep: (slot: number, step: number) =>
+    invoke<FrameSnapshot>("merge_chase_step", { slot, step }),
+
+  connectChase: (slot: number) =>
+    invoke<FrameSnapshot>("connect_chase", { slot }),
+
+  setChaseTempo: (slot: number, tempo: number) =>
+    invoke<FrameSnapshot>("set_chase_tempo", { slot, tempo }),
+
+  saveChaseSpeed: (slot: number) =>
+    invoke<FrameSnapshot>("save_chase_speed", { slot }),
+
   chaseAdvance: (slot: number) => invoke<FrameSnapshot>("chase_advance", { slot }),
 
   setSlotShapePlayback: (

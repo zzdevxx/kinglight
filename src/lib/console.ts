@@ -190,6 +190,44 @@ function precision(value: number, digits: number): number {
   return Math.round(value * factor) / factor;
 }
 
+export type ChannelMergeMode = "auto" | "htp" | "ltp";
+
+export function nextChannelMergeMode(mode: string): ChannelMergeMode {
+  if (mode === "auto") return "htp";
+  if (mode === "htp") return "ltp";
+  return "auto";
+}
+
+export const CHANNEL_SLOPE_LABELS = ["LINEAR", "EASE IN", "EASE OUT", "SMOOTH"] as const;
+
+export function channelSlopeLabel(slope: number): string {
+  if (!Number.isInteger(slope) || slope < 0 || slope >= CHANNEL_SLOPE_LABELS.length) {
+    return CHANNEL_SLOPE_LABELS[0];
+  }
+  return CHANNEL_SLOPE_LABELS[slope];
+}
+
+export function nextChannelSlope(slope: number): number {
+  if (!Number.isInteger(slope) || slope < 0 || slope >= CHANNEL_SLOPE_LABELS.length) {
+    return 0;
+  }
+  return (slope + 1) % CHANNEL_SLOPE_LABELS.length;
+}
+
+export const CHASE_TEMPO_MIN = 0.25;
+export const CHASE_TEMPO_MAX = 4;
+
+export function chaseTempoStep(tempo: number, sign: 1 | -1, mode: EncoderMode): number {
+  const step = mode === "normal" ? 0.05 : mode === "fine" ? 0.01 : 0.005;
+  const base = Number.isFinite(tempo) ? tempo : 1;
+  return precision(clamp(base + sign * step, CHASE_TEMPO_MIN, CHASE_TEMPO_MAX), 3);
+}
+
+export function formatTempoPercent(tempo: number): string {
+  const base = Number.isFinite(tempo) ? tempo : 1;
+  return `${Math.round(base * 100)}%`;
+}
+
 export function applyEncoderStep(
   params: ShapeParams,
   target: EncoderTarget,

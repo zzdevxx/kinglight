@@ -24,6 +24,14 @@ export interface OutputStatus {
   lastError: string | null;
 }
 
+export interface PatchChannel {
+  channel: number;
+  name: string;
+  kind: string;
+  merge: string;
+  slope: number;
+}
+
 export interface PatchedFixture {
   slot: number;
   label: string;
@@ -33,6 +41,7 @@ export interface PatchedFixture {
   footprint: number;
   start: number;
   end: number;
+  channels?: PatchChannel[];
 }
 
 export interface ChannelRow {
@@ -40,6 +49,8 @@ export interface ChannelRow {
   address: number;
   name: string;
   kind: string;
+  merge: string;
+  slope: number;
   value: number;
   edited: boolean;
 }
@@ -75,6 +86,8 @@ export interface ChaseSnapshot {
   timing: ChaseTiming;
   options: ChaseOptions;
   stepTiming: ChaseTiming | null;
+  connected: boolean;
+  tempo: number;
 }
 
 export interface SlotShapeSnapshot {

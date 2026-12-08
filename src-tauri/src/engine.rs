@@ -2,11 +2,15 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, RwLock};
 
 use crate::model::{
-    validate_chase_options, validate_chase_timing, validate_scene_timing, ChannelRow,
-    ChaseOptions, ChaseSnapshot, ChaseTiming, EncoderMode, FixtureSnapshot, FrameSnapshot,
-    Interleave, OutputStatusCore, PatchedFixture, RecordMode, SceneTiming, ShapeDirection,
-    ShapeParams, ShapeSnapshot, SlotShapeSnapshot, MAX_CHASE_STEPS,
+    slope_curve, validate_chase_options, validate_chase_timing, validate_scene_timing,
+    ChannelRow, ChaseOptions, ChaseSnapshot, ChaseTiming, EncoderMode, FixtureSnapshot,
+    FrameSnapshot, Interleave, OutputStatusCore, PatchChannel, PatchedFixture, RecordMode,
+    SceneTiming, ShapeDirection, ShapeParams, ShapeSnapshot, SlotShapeSnapshot,
+    CHASE_TEMPO_MAX, CHASE_TEMPO_MIN, MAX_CHASE_STEPS, MERGE_AUTO, MERGE_HTP, MERGE_LTP,
+    SLOPE_LINEAR, SLOPE_SMOOTH,
 };
+#[cfg(test)]
+use crate::model::{SLOPE_EASE_IN, SLOPE_EASE_OUT};
 use crate::profile::{find_profile, ChannelKind, FixtureProfile, MH19_ID};
 use crate::storage::{
     ShowDocument, StoredChaseStep, StoredCueFixture, StoredFixture, StoredProgrammer, StoredShape,
@@ -45,6 +49,10 @@ pub struct FixtureState {
     pub start: u16,
     pub values: Vec<u16>,
     pub programmer: Vec<Option<u16>>,
+    /// Override gabung per kanal sejajar values: 0 auto, 1 HTP, 2 LTP.
+    pub merge_modes: Vec<u8>,
+    /// Kurva slope per kanal sejajar values: 0 linear sampai 3 smooth.
+    pub slopes: Vec<u8>,
 }
 
 impl FixtureState {
@@ -60,6 +68,8 @@ impl FixtureState {
                 start: 0,
                 values: Vec::new(),
                 programmer: Vec::new(),
+                merge_modes: Vec::new(),
+                slopes: Vec::new(),
             };
         }
         let pan: u16 = {
@@ -82,6 +92,8 @@ impl FixtureState {
             profile_id: profile.id.clone(),
             start: (slot as u16 - 1) * 19 + 1,
             programmer: vec![None; values.len()],
+            merge_modes: vec![MERGE_AUTO; values.len()],
+            slopes: vec![SLOPE_LINEAR; values.len()],
             values,
         }
     }
@@ -104,6 +116,44 @@ impl FixtureState {
     fn channel_kind(&self, index: usize) -> Option<ChannelKind> {
         self.profile()
             .and_then(|profile| profile.channels.get(index).map(|channel| channel.kind))
+    }
+
+    fn merge_mode_at(&self, index: usize) -> u8 {
+        self.merge_modes.get(index).copied().unwrap_or(MERGE_AUTO)
+    }
+
+    fn slope_at(&self, index: usize) -> u8 {
+        self.slopes.get(index).copied().unwrap_or(SLOPE_LINEAR)
+    }
+
+    fn merge_label_at(&self, index: usize) -> &'static str {
+        match self.merge_mode_at(index) {
+            MERGE_HTP => "htp",
+            MERGE_LTP => "ltp",
+            _ => "auto",
+        }
+    }
+
+    /// Kanal efektif HTP: override patch menang atas flag htp profil
+    /// (termasuk fallback gobo pada profil tanpa dimmer).
+    fn channel_is_htp(&self, index: usize) -> bool {
+        match self.merge_mode_at(index) {
+            MERGE_HTP => true,
+            MERGE_LTP => false,
+            _ => self
+                .profile()
+                .and_then(|profile| {
+                    profile
+                        .channels
+                        .get(index)
+                        .map(|channel| channel.htp)
+                })
+                .unwrap_or_else(|| {
+                    self.channel_kind(index)
+                        .map(|kind| kind.is_intensity())
+                        .unwrap_or(false)
+                }),
+        }
     }
 
     fn cumulative_indices(&self, kind: ChannelKind) -> Vec<usize> {
@@ -303,6 +353,9 @@ pub struct ChaseRuntime {
     pub waiting_link: bool,
     pub finished: bool,
     pub from_step: Option<usize>,
+    /// Sisa milidetik pecahan dari skala tempo agar tempo non-bulat tidak
+    /// kehilangan waktu pada tick kecil.
+    pub frac_ms: f64,
 }
 
 impl ChaseRuntime {
@@ -314,6 +367,7 @@ impl ChaseRuntime {
             waiting_link: false,
             finished: false,
             from_step: None,
+            frac_ms: 0.0,
         }
     }
 }
@@ -341,6 +395,12 @@ pub struct EngineState {
     pub scene_fades: Vec<Vec<SceneFadeState>>,
     pub chase_runtime: Vec<Vec<Option<ChaseRuntime>>>,
     pub slot_shape_phase: HashMap<(u8, u8, String), u128>,
+    /// Chase yang sedang terhubung ke kontrol playback (manual 8.3),
+    /// sebagai (page, slot) indeks nol. Hanya runtime, tidak disimpan.
+    pub connected_chase: Option<(usize, usize)>,
+    /// Tempo hidup chase terhubung per (page, slot). Hanya runtime;
+    /// SaveSpeed membakar tempo ke waktu global chase.
+    pub chase_tempos: HashMap<(usize, usize), f64>,
     flash_saved_levels: HashMap<(usize, usize), u16>,
 }
 
@@ -733,6 +793,8 @@ impl EngineState {
             scene_fades: vec![vec![SceneFadeState::default(); SLOT_COUNT]; PAGE_CAPACITY],
             chase_runtime: vec![vec![None; SLOT_COUNT]; PAGE_CAPACITY],
             slot_shape_phase: HashMap::new(),
+            connected_chase: None,
+            chase_tempos: HashMap::new(),
             flash_saved_levels: HashMap::new(),
         }
     }
@@ -964,8 +1026,12 @@ impl EngineState {
                 if self.chase_runtime[page][slot].is_none() {
                     self.chase_runtime[page][slot] = Some(self.start_chase_runtime(page, slot));
                 }
+                let tempo = self.chase_tempo(page, slot);
                 if let Some(runtime) = &mut self.chase_runtime[page][slot] {
-                    runtime.elapsed_ms = runtime.elapsed_ms.saturating_add(delta_ms);
+                    let scaled = delta_ms as f64 * tempo + runtime.frac_ms;
+                    let whole = scaled.trunc();
+                    runtime.frac_ms = scaled - whole;
+                    runtime.elapsed_ms = runtime.elapsed_ms.saturating_add(whole as u128);
                 }
                 for _ in 0..=steps_len {
                     let (step, elapsed_ms, waiting_link, finished) = {
@@ -1057,7 +1123,7 @@ impl EngineState {
         slot: usize,
         fixture: usize,
         channel: usize,
-        kind: ChannelKind,
+        is_htp: bool,
     ) -> Option<u16> {
         let store = &self.pages[page][slot];
         if store.kind != SlotKind::Chase || store.chase_steps.is_empty() {
@@ -1090,32 +1156,34 @@ impl EngineState {
                 let previous_cue = &previous_step.cue;
                 if previous_cue.masked(fixture, channel) {
                     previous_cue.value(fixture, channel)
-                } else if kind.is_intensity() {
+                } else if is_htp {
                     0
                 } else {
                     base
                 }
             }
             None => {
-                if kind.is_intensity() {
+                if is_htp {
                     0
                 } else {
                     base
                 }
             }
         };
-        let progress = if kind.is_intensity() {
+        let progress = if is_htp {
             chase_progress(elapsed_ms, timing.hw_ms, timing.hf_ms)
         } else {
             chase_progress(elapsed_ms, timing.lw_ms, timing.lf_ms)
         };
+        let progress = slope_curve(self.fixtures[fixture].slope_at(channel), progress);
         Some(lerp_u16(from_value, target, progress))
     }
 
-    fn playback_layer(&self, fixture: usize, channel: usize, kind: ChannelKind) -> Option<u16> {
+    fn playback_layer(&self, fixture: usize, channel: usize, is_htp: bool) -> Option<u16> {
         if !self.playing {
             return None;
         }
+        let slope = self.fixtures[fixture].slope_at(channel);
         let mut intensity: Vec<u16> = Vec::new();
         let mut latest: Option<((u64, u64), u16)> = None;
         for page in 0..self.page_limit() {
@@ -1126,8 +1194,8 @@ impl EngineState {
                 }
                 let store = &self.pages[page][slot];
                 if store.kind == SlotKind::Chase {
-                    if let Some(value) = self.chase_layer(page, slot, fixture, channel, kind) {
-                        if kind.is_intensity() {
+                    if let Some(value) = self.chase_layer(page, slot, fixture, channel, is_htp) {
+                        if is_htp {
                             intensity.push(scale_intensity(value, level));
                         } else {
                             let priority = (self.revisions[page], u64::from(level));
@@ -1142,13 +1210,13 @@ impl EngineState {
                     continue;
                 }
                 let value = store.value(fixture, channel);
-                if kind.is_intensity() {
+                if is_htp {
                     let env = if store.timing.mode == 0 {
                         1.0
                     } else {
                         self.scene_fades[page][slot].htp_env
                     };
-                    intensity.push(scale_level_env(value, level, env));
+                    intensity.push(scale_level_env(value, level, slope_curve(slope, env)));
                 } else {
                     let base = self.fixtures[fixture]
                         .values
@@ -1163,7 +1231,7 @@ impl EngineState {
                     if env <= 0.0 {
                         continue;
                     }
-                    let resolved = lerp_u16(start, value, env);
+                    let resolved = lerp_u16(start, value, slope_curve(slope, env));
                     let priority = (self.revisions[page], u64::from(level));
                     if latest.is_none_or(|(current, _)| priority >= current) {
                         latest = Some((priority, resolved));
@@ -1171,7 +1239,7 @@ impl EngineState {
                 }
             }
         }
-        if kind.is_intensity() {
+        if is_htp {
             if intensity.is_empty() {
                 None
             } else {
@@ -1258,10 +1326,7 @@ impl EngineState {
             return values;
         }
         for (channel, value) in values.iter_mut().enumerate() {
-            let kind = fixture
-                .channel_kind(channel)
-                .unwrap_or(ChannelKind::Generic);
-            if let Some(playback) = self.playback_layer(index, channel, kind) {
+            if let Some(playback) = self.playback_layer(index, channel, fixture.channel_is_htp(channel)) {
                 *value = playback;
             }
             if let Some(programmer) = fixture.programmer.get(channel).copied().flatten() {
@@ -1450,6 +1515,8 @@ impl EngineState {
                 address: fixture.start + offset as u16,
                 name: channel.name.clone(),
                 kind: channel.kind.id().to_string(),
+                merge: fixture.merge_label_at(offset).to_string(),
+                slope: fixture.slope_at(offset),
                 value: bundle
                     .dmx
                     .get(fixture.start as usize - 1 + offset)
@@ -1662,6 +1729,8 @@ impl EngineState {
                         step_timing: runtime
                             .and_then(|value| store.chase_steps.get(value.step))
                             .and_then(|step| step.timing.clone()),
+                        connected: self.connected_chase == Some((page, slot)),
+                        tempo: self.chase_tempo(page, slot),
                     })
                 })
                 .collect(),
@@ -1714,6 +1783,21 @@ impl EngineState {
                     .as_ref()
                     .map(|prof| prof.footprint() as u16)
                     .unwrap_or(0);
+                let channels = match &profile {
+                    Some(profile) if fixture.is_patched() => profile
+                        .channels
+                        .iter()
+                        .enumerate()
+                        .map(|(offset, channel)| PatchChannel {
+                            channel: offset as u16 + 1,
+                            name: channel.name.clone(),
+                            kind: channel.kind.id().to_string(),
+                            merge: fixture.merge_label_at(offset).to_string(),
+                            slope: fixture.slope_at(offset),
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
                 PatchedFixture {
                     slot: fixture.slot,
                     label: fixture.label.clone(),
@@ -1729,6 +1813,7 @@ impl EngineState {
                     } else {
                         0
                     },
+                    channels,
                 }
             })
             .collect()
@@ -1838,6 +1923,8 @@ impl EngineState {
         fixture.start = start;
         fixture.values = values.clone();
         fixture.programmer = vec![None; values.len()];
+        fixture.merge_modes = vec![MERGE_AUTO; values.len()];
+        fixture.slopes = vec![SLOPE_LINEAR; values.len()];
         for page in 0..PAGE_CAPACITY {
             for slot_state in &mut self.pages[page] {
                 slot_state.lengths[index] = values.len() as u16;
@@ -1862,7 +1949,57 @@ impl EngineState {
         fixture.start = 0;
         fixture.values.clear();
         fixture.programmer.clear();
+        fixture.merge_modes.clear();
+        fixture.slopes.clear();
         fixture.selected = false;
+        Ok(())
+    }
+
+    fn channel_override_target(
+        &mut self,
+        slot: u8,
+        channel: u16,
+    ) -> Result<(usize, usize), String> {
+        let index = validate_slot(slot)?;
+        let fixture = &self.fixtures[index];
+        if !fixture.is_patched() {
+            return Err(format!("INVALID_PATCH: unit {slot} belum terpatch"));
+        }
+        if channel == 0 || channel as usize > fixture.footprint() {
+            return Err(format!(
+                "INVALID_CHANNEL: channel {channel} di luar rentang 1..={}",
+                fixture.footprint()
+            ));
+        }
+        Ok((index, channel as usize - 1))
+    }
+
+    pub fn set_channel_merge_mode(
+        &mut self,
+        slot: u8,
+        channel: u16,
+        mode: u8,
+    ) -> Result<(), String> {
+        if mode > MERGE_LTP {
+            return Err("INVALID_MERGE_MODE: mode harus 0 (auto), 1 (HTP), atau 2 (LTP)".to_string());
+        }
+        let (index, offset) = self.channel_override_target(slot, channel)?;
+        if offset >= self.fixtures[index].merge_modes.len() {
+            self.fixtures[index].merge_modes = vec![MERGE_AUTO; self.fixtures[index].footprint()];
+        }
+        self.fixtures[index].merge_modes[offset] = mode;
+        Ok(())
+    }
+
+    pub fn set_channel_slope(&mut self, slot: u8, channel: u16, slope: u8) -> Result<(), String> {
+        if slope > SLOPE_SMOOTH {
+            return Err("INVALID_SLOPE: slope harus 0 sampai 3".to_string());
+        }
+        let (index, offset) = self.channel_override_target(slot, channel)?;
+        if offset >= self.fixtures[index].slopes.len() {
+            self.fixtures[index].slopes = vec![SLOPE_LINEAR; self.fixtures[index].footprint()];
+        }
+        self.fixtures[index].slopes[offset] = slope;
         Ok(())
     }
 
@@ -2107,6 +2244,7 @@ impl EngineState {
                     *runtime = None;
                 }
             }
+            self.connected_chase = None;
         }
     }
 
@@ -2120,6 +2258,14 @@ impl EngineState {
             } else if self.levels[page][slot] == 0 {
                 self.chase_runtime[page][slot] = None;
             }
+        }
+        if self.pages[page][slot].kind == SlotKind::Chase
+            && self.recorded[page][slot]
+            && self.levels[page][slot] > 0
+        {
+            self.connected_chase = Some((page, slot));
+        } else if self.connected_chase == Some((page, slot)) && self.levels[page][slot] == 0 {
+            self.connected_chase = None;
         }
     }
 
@@ -2255,6 +2401,115 @@ impl EngineState {
         Ok(())
     }
 
+    fn chase_tempo(&self, page: usize, slot: usize) -> f64 {
+        self.chase_tempos.get(&(page, slot)).copied().unwrap_or(1.0)
+    }
+
+    fn require_recorded_chase(&self, page: usize, slot: usize) -> Result<(), String> {
+        let store = &self.pages[page][slot];
+        if store.kind != SlotKind::Chase || !self.recorded[page][slot] || store.chase_steps.is_empty() {
+            return Err(format!(
+                "INVALID_CHASE: slot {} bukan chase yang direkam",
+                slot + 1
+            ));
+        }
+        Ok(())
+    }
+
+    fn drop_chase_connection(&mut self, page: usize, slot: usize) {
+        if self.connected_chase == Some((page, slot)) {
+            self.connected_chase = None;
+        }
+        self.chase_tempos.remove(&(page, slot));
+    }
+
+    /// Hubungkan chase yang sedang berjalan ke kontrol playback (manual 8.3).
+    /// Chase yang baru dijalankan otomatis terhubung lewat sync_playback_runtime.
+    pub fn connect_chase(&mut self, slot: u8) -> Result<(), String> {
+        let index = validate_slot(slot)?;
+        let page = self.page_index();
+        self.require_recorded_chase(page, index)?;
+        if self.levels[page][index] == 0 {
+            return Err(format!(
+                "CHASE_NOT_RUNNING: jalankan chase slot {slot} sebelum menghubungkannya"
+            ));
+        }
+        self.connected_chase = Some((page, index));
+        Ok(())
+    }
+
+    /// Atur tempo hidup chase (manual 8.3 dan 8.4). Tempo 1.0 berarti waktu
+    /// tersimpan; nilai lain hanya berlaku selama sesi sampai SaveSpeed.
+    pub fn set_chase_tempo(&mut self, slot: u8, tempo: f64) -> Result<(), String> {
+        if !tempo.is_finite() || !(CHASE_TEMPO_MIN..=CHASE_TEMPO_MAX).contains(&tempo) {
+            return Err(format!(
+                "INVALID_TEMPO: tempo harus {CHASE_TEMPO_MIN} sampai {CHASE_TEMPO_MAX}"
+            ));
+        }
+        let index = validate_slot(slot)?;
+        let page = self.page_index();
+        self.require_recorded_chase(page, index)?;
+        self.chase_tempos.insert((page, index), tempo);
+        Ok(())
+    }
+
+    /// Simpan tempo hidup saat ini ke waktu global chase (manual 8.4 langkah
+    /// SaveSpeed). Waktu per step yang kompleks tidak diubah.
+    pub fn save_chase_speed(&mut self, slot: u8) -> Result<(), String> {
+        let index = validate_slot(slot)?;
+        let page = self.page_index();
+        self.require_recorded_chase(page, index)?;
+        let tempo = self.chase_tempo(page, index);
+        if (tempo - 1.0).abs() > f64::EPSILON {
+            let bake = |value: u32| -> u32 {
+                ((value as f64 / tempo).round().clamp(0.0, MAX_TIMING_MS as f64)) as u32
+            };
+            let timing = &mut self.pages[page][index].chase_timing;
+            timing.hw_ms = bake(timing.hw_ms);
+            timing.hf_ms = bake(timing.hf_ms);
+            timing.lw_ms = bake(timing.lw_ms);
+            timing.lf_ms = bake(timing.lf_ms);
+        }
+        self.chase_tempos.remove(&(page, index));
+        Ok(())
+    }
+
+    pub fn merge_chase_step(&mut self, slot: u8, step: u8) -> Result<(), String> {
+        let index = validate_slot(slot)?;
+        let page = self.page_index();
+        let step_index = self.chase_step_index(page, index, step)?;
+        let captured = self.capture_slot();
+        let captured_shapes = captured.shapes.clone();
+        let step_state = &mut self.pages[page][index].chase_steps[step_index];
+        for shape in captured_shapes {
+            let signature = shape.signature();
+            if let Some(existing) = step_state
+                .shapes
+                .iter_mut()
+                .find(|existing| existing.signature() == signature)
+            {
+                existing.kind = shape.kind;
+                existing.params = shape.params;
+                existing.targets = shape.targets;
+            } else if step_state.shapes.len() < MAX_SHAPES {
+                step_state.shapes.push(shape);
+            }
+        }
+        for fixture in 0..FIXTURE_COUNT {
+            for channel in 0..MAX_CHANNELS_PER_FIXTURE {
+                if captured.mask[fixture][channel] {
+                    step_state.cue.fixtures[fixture][channel] = captured.fixtures[fixture][channel];
+                    step_state.cue.mask[fixture][channel] = true;
+                }
+            }
+            if captured.lengths[fixture] > 0 {
+                step_state.cue.lengths[fixture] = captured.lengths[fixture];
+            }
+        }
+        self.chase_runtime[page][index] = None;
+        Ok(())
+    }
+
     pub fn off_selected_fixtures(&mut self) -> Result<(), String> {
         if !self.fixtures.iter().any(|fixture| fixture.selected) {
             return Err("OFF: tidak ada fixture terpilih".to_string());
@@ -2297,6 +2552,8 @@ impl EngineState {
         }
         self.slot_shape_phase.clear();
         self.flash_saved_levels.clear();
+        self.connected_chase = None;
+        self.chase_tempos.clear();
         for fixture in &mut self.fixtures {
             for value in &mut fixture.programmer {
                 *value = None;
@@ -2446,6 +2703,7 @@ impl EngineState {
             self.pages[page][index] = SlotState::blank();
             self.recorded[page][index] = false;
             self.levels[page][index] = 0;
+            self.drop_chase_connection(page, index);
         }
         self.chase_runtime[page][index] = None;
         Ok(())
@@ -2459,6 +2717,7 @@ impl EngineState {
         self.levels[page][index] = 0;
         self.scene_fades[page][index] = SceneFadeState::default();
         self.chase_runtime[page][index] = None;
+        self.drop_chase_connection(page, index);
         Ok(())
     }
 
@@ -2685,6 +2944,7 @@ impl EngineState {
                 self.levels[page][target] = 0;
                 self.scene_fades[page][target] = SceneFadeState::default();
                 self.chase_runtime[page][target] = None;
+                self.drop_chase_connection(page, target);
             }
             "off" => {
                 let target = require_slot(slot, &action)?;
@@ -2809,6 +3069,16 @@ impl EngineState {
                     profile_id: fixture.profile_id.clone(),
                     start: fixture.start,
                     values: fixture.values.clone(),
+                    merge_modes: if fixture.merge_modes.iter().any(|mode| *mode != MERGE_AUTO) {
+                        fixture.merge_modes.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    slopes: if fixture.slopes.iter().any(|slope| *slope != SLOPE_LINEAR) {
+                        fixture.slopes.clone()
+                    } else {
+                        Vec::new()
+                    },
                 })
                 .collect(),
             pages: self
@@ -2912,6 +3182,16 @@ impl EngineState {
                     profile_id: stored.profile_id.clone(),
                     start: stored.start,
                     programmer: vec![None; values.len()],
+                    merge_modes: {
+                        let mut modes = stored.merge_modes.clone();
+                        modes.resize(values.len(), MERGE_AUTO);
+                        modes
+                    },
+                    slopes: {
+                        let mut slopes = stored.slopes.clone();
+                        slopes.resize(values.len(), SLOPE_LINEAR);
+                        slopes
+                    },
                     values,
                 }
             })
@@ -3659,6 +3939,205 @@ mod tests {
         let mut state = state_with_patch();
         state.delete_shape(1).unwrap();
         assert!(state.shape_play(true).is_err());
+    }
+
+    #[test]
+    fn slope_curve_shapes_progress() {
+        assert_eq!(slope_curve(SLOPE_LINEAR, 0.5), 0.5);
+        assert!((slope_curve(SLOPE_EASE_IN, 0.5) - 0.25).abs() < 1e-9);
+        assert!((slope_curve(SLOPE_EASE_OUT, 0.5) - 0.75).abs() < 1e-9);
+        assert!((slope_curve(SLOPE_SMOOTH, 0.5) - 0.5).abs() < 1e-9);
+        assert!((slope_curve(SLOPE_SMOOTH, 0.25) - 0.15625).abs() < 1e-9);
+        assert_eq!(slope_curve(SLOPE_EASE_IN, 0.0), 0.0);
+        assert_eq!(slope_curve(SLOPE_EASE_OUT, 1.0), 1.0);
+        assert_eq!(slope_curve(99, 0.5), 0.5);
+    }
+
+    #[test]
+    fn scene_fade_applies_channel_slope() {
+        let mut state = state_with_patch();
+        state.toggle_fixture(1).unwrap();
+        state.set_channel_fader(4, 200).unwrap();
+        state.console_action("record", Some(1), None).unwrap();
+        state.console_action("clear", None, None).unwrap();
+        state.set_channel_slope(1, 4, SLOPE_EASE_IN).unwrap();
+        state
+            .set_scene_timing(
+                1,
+                SceneTiming {
+                    mode: 1,
+                    hw_ms: 0,
+                    hf_ms: 1000,
+                    lw_ms: 0,
+                    lf_ms: 1000,
+                },
+            )
+            .unwrap();
+        state.set_playback(1, u16::MAX).unwrap();
+        state.advance_timers(500);
+        assert_eq!(state.resolved_all()[0][3], 146);
+    }
+
+    #[test]
+    fn chase_fade_applies_channel_slope() {
+        let mut state = two_step_chase_state();
+        state
+            .set_chase_timing(
+                1,
+                ChaseTiming {
+                    hw_ms: 0,
+                    hf_ms: 0,
+                    lw_ms: 0,
+                    lf_ms: 1000,
+                    link: true,
+                },
+                ChaseOptions {
+                    loop_playback: true,
+                    skip_first: 0,
+                },
+            )
+            .unwrap();
+        state.set_channel_slope(1, 4, SLOPE_EASE_OUT).unwrap();
+        state.set_playback(1, u16::MAX).unwrap();
+        state.advance_timers(1000);
+        state.advance_timers(500);
+        assert_eq!(state.resolved_all()[0][3], 160);
+    }
+
+    #[test]
+    fn channel_type_override_changes_merge_family() {
+        let mut state = state_with_patch();
+        state.toggle_fixture(1).unwrap();
+        state.set_channel_fader(4, 200).unwrap();
+        state.console_action("record", Some(1), None).unwrap();
+        state.console_action("clear", None, None).unwrap();
+        state.toggle_fixture(1).unwrap();
+        state.set_channel_fader(4, 100).unwrap();
+        state.console_action("record", Some(2), None).unwrap();
+        state.console_action("clear", None, None).unwrap();
+        state.set_playback(1, u16::MAX).unwrap();
+        state.set_playback(2, u16::MAX).unwrap();
+        assert_eq!(state.resolved_all()[0][3], 100);
+        state.set_channel_merge_mode(1, 4, MERGE_HTP).unwrap();
+        assert_eq!(state.resolved_all()[0][3], 200);
+        assert!(state.set_channel_merge_mode(1, 4, 3).is_err());
+        assert!(state.set_channel_merge_mode(1, 0, MERGE_HTP).is_err());
+        assert!(state.set_channel_merge_mode(1, 20, MERGE_HTP).is_err());
+        assert!(state.set_channel_merge_mode(13, 1, MERGE_HTP).is_err());
+        assert!(state.set_channel_slope(1, 4, 4).is_err());
+        assert!(state.set_channel_slope(13, 1, SLOPE_EASE_IN).is_err());
+    }
+
+    #[test]
+    fn merge_chase_step_merges_programmer_into_existing_step() {
+        let mut state = two_step_chase_state();
+        state.toggle_fixture(1).unwrap();
+        state.set_channel_fader(3, 150).unwrap();
+        state.merge_chase_step(1, 1).unwrap();
+        let step = &state.pages[0][0].chase_steps[0];
+        assert_eq!(step.cue.value(0, 2), 150);
+        assert_eq!(step.cue.value(0, 3), 40);
+        assert!(step.cue.masked(0, 2));
+        let next = &state.pages[0][0].chase_steps[1];
+        assert_eq!(next.cue.value(0, 2), 200);
+        assert!(state.merge_chase_step(1, 3).is_err());
+        assert!(state.merge_chase_step(3, 1).is_err());
+    }
+
+    #[test]
+    fn connected_chase_follows_last_started_chase_and_tempo_scales_time() {
+        let mut state = two_step_chase_state();
+        state
+            .set_chase_timing(
+                1,
+                ChaseTiming {
+                    hw_ms: 0,
+                    hf_ms: 0,
+                    lw_ms: 0,
+                    lf_ms: 1000,
+                    link: true,
+                },
+                ChaseOptions {
+                    loop_playback: true,
+                    skip_first: 0,
+                },
+            )
+            .unwrap();
+        state.toggle_fixture(1).unwrap();
+        state.set_channel_fader(3, 77).unwrap();
+        state.record_chase_step(2).unwrap();
+        state.console_action("clear", None, None).unwrap();
+        state.set_playback(1, u16::MAX).unwrap();
+        let snap = state.snapshot(&OutputStatusCore::default(), &state.build_frame());
+        let chase1 = snap.chases.iter().find(|chase| chase.slot == 1).unwrap();
+        assert!(chase1.connected);
+        assert_eq!(chase1.tempo, 1.0);
+        state.set_playback(2, u16::MAX).unwrap();
+        state.connect_chase(1).unwrap();
+        let snap = state.snapshot(&OutputStatusCore::default(), &state.build_frame());
+        assert!(snap
+            .chases
+            .iter()
+            .find(|chase| chase.slot == 1)
+            .unwrap()
+            .connected);
+        assert!(!snap
+            .chases
+            .iter()
+            .find(|chase| chase.slot == 2)
+            .unwrap()
+            .connected);
+        assert!(state.connect_chase(3).is_err());
+        state.set_chase_tempo(1, 2.0).unwrap();
+        state.advance_timers(500);
+        assert_eq!(state.chase_runtime[0][0].as_ref().unwrap().step, 1);
+        assert!(state.set_chase_tempo(1, 0.1).is_err());
+        assert!(state.set_chase_tempo(1, f64::NAN).is_err());
+        assert!(state.set_chase_tempo(3, 1.5).is_err());
+    }
+
+    #[test]
+    fn save_chase_speed_bakes_tempo_into_global_timing() {
+        let mut state = two_step_chase_state();
+        state
+            .set_chase_timing(
+                1,
+                ChaseTiming {
+                    hw_ms: 100,
+                    hf_ms: 1000,
+                    lw_ms: 200,
+                    lf_ms: 1000,
+                    link: true,
+                },
+                ChaseOptions {
+                    loop_playback: true,
+                    skip_first: 0,
+                },
+            )
+            .unwrap();
+        state.set_playback(1, u16::MAX).unwrap();
+        state.set_chase_tempo(1, 2.0).unwrap();
+        state.save_chase_speed(1).unwrap();
+        let timing = &state.pages[0][0].chase_timing;
+        assert_eq!(timing.hw_ms, 50);
+        assert_eq!(timing.hf_ms, 500);
+        assert_eq!(timing.lw_ms, 100);
+        assert_eq!(timing.lf_ms, 500);
+        assert_eq!(state.chase_tempo(0, 0), 1.0);
+        assert!(state.save_chase_speed(3).is_err());
+    }
+
+    #[test]
+    fn channel_overrides_survive_document_round_trip_and_patch_reset() {
+        let mut state = state_with_patch();
+        state.set_channel_slope(1, 4, SLOPE_EASE_OUT).unwrap();
+        state.set_channel_merge_mode(1, 4, MERGE_HTP).unwrap();
+        let restored = EngineState::replace_from_document(&state.to_document()).unwrap();
+        assert_eq!(restored.fixtures[0].slopes[3], SLOPE_EASE_OUT);
+        assert_eq!(restored.fixtures[0].merge_modes[3], MERGE_HTP);
+        state.apply_patch(1, MH19_ID, 1).unwrap();
+        assert_eq!(state.fixtures[0].slopes[3], SLOPE_LINEAR);
+        assert_eq!(state.fixtures[0].merge_modes[3], MERGE_AUTO);
     }
 }
 

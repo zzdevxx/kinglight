@@ -2,9 +2,14 @@ import { useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { commands } from "../ipc";
 import {
+  channelSlopeLabel,
+  chaseTempoStep,
   firstFreeStart,
   formatDmxAddress,
+  formatTempoPercent,
   HOME_VIEW,
+  nextChannelMergeMode,
+  nextChannelSlope,
   viewBack,
   type DisplayView,
   type EncoderPair,
@@ -96,6 +101,12 @@ const INTERLEAVE_LABELS: Record<ShapeInterleave, string> = {
   none: "NONE",
   even: "EVEN",
   odd: "ODD",
+};
+
+const MERGE_MODE_VALUES: Record<string, number> = {
+  auto: 0,
+  htp: 1,
+  ltp: 2,
 };
 
 const PARAM_RANGES: Record<NumericParam, { min: number; max: number; step: number }> = {
@@ -989,6 +1000,49 @@ export function DisplayPanel({
           >
             CLEAR PATCH
           </button>
+          {patch?.patched ? (
+            <div className="kl-patch-channels" role="group" aria-label="Tipe dan slope kanal patch">
+              <p className="kl-note">TIPE DAN SLOPE KANAL (KLIK UNTUK GANTI)</p>
+              {(patch.channels ?? []).map((channel) => (
+                <div className="kl-patch-channel-row" key={channel.channel}>
+                  <span className="num">{String(channel.channel).padStart(2, "0")}</span>
+                  <span className="kl-patch-channel-name">{channel.name}</span>
+                  <button
+                    type="button"
+                    className="kl-key kl-screen-btn num"
+                    aria-label={`Tipe kanal ${channel.channel} ${channel.name}: ${channel.merge}`}
+                    onClick={() =>
+                      void run("patch-merge-mode", () =>
+                        commands.setChannelMergeMode(
+                          targetSlot,
+                          channel.channel,
+                          MERGE_MODE_VALUES[nextChannelMergeMode(channel.merge)] ?? 0,
+                        ),
+                      )
+                    }
+                  >
+                    {channel.merge.toUpperCase()}
+                  </button>
+                  <button
+                    type="button"
+                    className="kl-key kl-screen-btn"
+                    aria-label={`Slope kanal ${channel.channel} ${channel.name}: ${channelSlopeLabel(channel.slope)}`}
+                    onClick={() =>
+                      void run("patch-slope", () =>
+                        commands.setChannelSlope(
+                          targetSlot,
+                          channel.channel,
+                          nextChannelSlope(channel.slope),
+                        ),
+                      )
+                    }
+                  >
+                    {channelSlopeLabel(channel.slope)}
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : null}
         </div>
       );
     }
@@ -1268,6 +1322,19 @@ export function DisplayPanel({
                   type="button"
                   className="kl-key kl-screen-btn"
                   onClick={() =>
+                    void run("chase-merge-step", () =>
+                      commands.mergeChaseStep(timeSlot, selectedStep),
+                    )
+                  }
+                >
+                  MERGE STEP
+                </button>
+              </div>
+              <div className="kl-btn-row kl-btn-row-2" role="group" aria-label="Sisip dan hapus step chase">
+                <button
+                  type="button"
+                  className="kl-key kl-screen-btn"
+                  onClick={() =>
                     void run("chase-insert-step", () =>
                       commands.setChaseStep(timeSlot, selectedStep, true),
                     )
@@ -1275,8 +1342,6 @@ export function DisplayPanel({
                 >
                   INSERT STEP
                 </button>
-              </div>
-              <div className="kl-btn-row kl-btn-row-2" role="group" aria-label="Hapus chase">
                 <button
                   type="button"
                   className="kl-key kl-screen-btn"
@@ -1288,6 +1353,8 @@ export function DisplayPanel({
                 >
                   DELETE STEP
                 </button>
+              </div>
+              <div className="kl-btn-row kl-btn-row-2" role="group" aria-label="Hapus chase">
                 <button
                   type="button"
                   className="kl-key kl-screen-btn"
@@ -1302,6 +1369,62 @@ export function DisplayPanel({
                   : timeChase.finished
                     ? "Chase berhenti di step akhir."
                     : `Step berjalan: ${timeChase.currentStep || 1}/${timeChase.steps}`}
+              </p>
+              <div className="kl-btn-row kl-btn-row-3" role="group" aria-label="Tempo chase terhubung">
+                <button
+                  type="button"
+                  className="kl-key kl-screen-btn"
+                  aria-label="Turunkan tempo chase"
+                  onClick={() =>
+                    void run("chase-tempo-down", () =>
+                      commands.setChaseTempo(
+                        timeSlot,
+                        chaseTempoStep(timeChase.tempo, -1, frame.encoderMode),
+                      ),
+                    )
+                  }
+                >
+                  TEMPO -
+                </button>
+                <span className="kl-note num">
+                  {`TEMPO ${formatTempoPercent(timeChase.tempo)}${timeChase.connected ? " TERHUBUNG" : ""}`}
+                </span>
+                <button
+                  type="button"
+                  className="kl-key kl-screen-btn"
+                  aria-label="Naikkan tempo chase"
+                  onClick={() =>
+                    void run("chase-tempo-up", () =>
+                      commands.setChaseTempo(
+                        timeSlot,
+                        chaseTempoStep(timeChase.tempo, 1, frame.encoderMode),
+                      ),
+                    )
+                  }
+                >
+                  TEMPO +
+                </button>
+              </div>
+              <div className="kl-btn-row kl-btn-row-2" role="group" aria-label="Koneksi dan simpan tempo chase">
+                <button
+                  type="button"
+                  className="kl-key kl-screen-btn"
+                  disabled={!timeChase.playing}
+                  aria-pressed={timeChase.connected}
+                  onClick={() => void run("chase-connect", () => commands.connectChase(timeSlot))}
+                >
+                  CONNECT CHASE
+                </button>
+                <button
+                  type="button"
+                  className="kl-key kl-screen-btn"
+                  onClick={() => void run("chase-save-speed", () => commands.saveChaseSpeed(timeSlot))}
+                >
+                  SAVE SPEED
+                </button>
+              </div>
+              <p className="kl-note">
+                Chase yang dijalankan otomatis terhubung. Encoder B pada pasangan SIZE/BPM mengatur tempo chase terhubung. SAVE SPEED membakar tempo ke waktu global.
               </p>
             </>
           ) : (

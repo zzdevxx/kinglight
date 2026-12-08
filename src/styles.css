@@ -580,6 +580,18 @@ select {
   opacity: 1;
 }
 
+.kl-unit-key.is-connected,
+.kl-fader-key.is-connected {
+  border-color: var(--amber);
+  box-shadow: inset 0 0 0 1px rgb(251 191 36 / 55%);
+}
+
+.kl-unit-key.is-connected .kl-unit-led {
+  background: #ffffff;
+  box-shadow: 0 0 5px #ffffff;
+  opacity: 1;
+}
+
 /* Fader bank */
 .kl-fader-bank {
   display: grid;
@@ -974,6 +986,34 @@ select {
   color: var(--sky-bright);
   font-weight: 700;
   text-align: right;
+}
+
+.kl-patch-channels {
+  display: grid;
+  gap: 4px;
+  margin-top: 8px;
+  max-height: 252px;
+  overflow-y: auto;
+}
+
+.kl-patch-channel-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) 76px 94px;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 4px;
+  border: 1px solid rgb(212 224 255 / 35%);
+  border-radius: 2px;
+  background: rgb(6 18 72 / 65%);
+  font-size: 10px;
+}
+
+.kl-patch-channel-name {
+  overflow: hidden;
+  color: #f1f5ff;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .kl-home-prog {

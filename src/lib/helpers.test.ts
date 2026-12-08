@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   applyEncoderStep,
+  channelSlopeLabel,
+  chaseTempoStep,
   clampPanelHeight,
   clampPanelPosition,
   encoderDisplayValue,
@@ -8,7 +10,10 @@ import {
   encoderTargets,
   firstFreeStart,
   formatDmxAddress,
+  formatTempoPercent,
   HOME_VIEW,
+  nextChannelMergeMode,
+  nextChannelSlope,
   nextEncoderPair,
   pageNumbers,
   viewBack,
@@ -266,5 +271,36 @@ describe("console menu helpers", () => {
     expect(viewBack({ kind: "setup" })).toEqual(HOME_VIEW);
     expect(viewBack({ kind: "time" })).toEqual(HOME_VIEW);
     expect(viewBack({ kind: "operation", action: "copy" })).toEqual(HOME_VIEW);
+  });
+});
+
+describe("channel merge, slope, and chase tempo helpers", () => {
+  it("cycles channel merge mode auto, htp, ltp and falls back to auto", () => {
+    expect(nextChannelMergeMode("auto")).toBe("htp");
+    expect(nextChannelMergeMode("htp")).toBe("ltp");
+    expect(nextChannelMergeMode("ltp")).toBe("auto");
+    expect(nextChannelMergeMode("bogus")).toBe("auto");
+  });
+
+  it("cycles channel slope through four curves and labels invalid slope as linear", () => {
+    expect(nextChannelSlope(0)).toBe(1);
+    expect(nextChannelSlope(3)).toBe(0);
+    expect(nextChannelSlope(99)).toBe(0);
+    expect(channelSlopeLabel(0)).toBe("LINEAR");
+    expect(channelSlopeLabel(1)).toBe("EASE IN");
+    expect(channelSlopeLabel(2)).toBe("EASE OUT");
+    expect(channelSlopeLabel(3)).toBe("SMOOTH");
+    expect(channelSlopeLabel(42)).toBe("LINEAR");
+  });
+
+  it("steps chase tempo by encoder resolution and clamps to 0.25..4", () => {
+    expect(chaseTempoStep(1, 1, "normal")).toBeCloseTo(1.05, 6);
+    expect(chaseTempoStep(1, -1, "fine")).toBeCloseTo(0.99, 6);
+    expect(chaseTempoStep(1, 1, "ultra")).toBeCloseTo(1.005, 6);
+    expect(chaseTempoStep(4, 1, "normal")).toBe(4);
+    expect(chaseTempoStep(0.25, -1, "normal")).toBe(0.25);
+    expect(formatTempoPercent(1)).toBe("100%");
+    expect(formatTempoPercent(1.25)).toBe("125%");
+    expect(formatTempoPercent(0.5)).toBe("50%");
   });
 });

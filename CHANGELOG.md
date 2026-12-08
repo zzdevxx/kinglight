@@ -1,5 +1,21 @@
 # Changelog Kinglight
 
+## 0.6.0
+
+Rilis ini menutup empat celah manual KK-256A yang tersisa selain bahasa CN/EN: slope fade per kanal, tipe merge per kanal patch, chase terhubung dengan tempo, dan merge step pada menu Time chase.
+
+### Ditambahkan
+
+- Slope fade per kanal (manual 1.2 dan 3.3): LINEAR, EASE IN, EASE OUT, dan SMOOTH. Kurva diterapkan ke progres fade kanal pada scene dan chase playback. Slope diatur dari editor TIPE DAN SLOPE KANAL pada menu Patch Fixture.
+- Tipe merge per kanal patch (manual 4.1): AUTO mengikuti profil, HTP, dan LTP per kanal. Override tipe hanya berlaku untuk keluarga merge dan fade; blackout dan master tetap mengikuti jenis kanal semantik. Nilai tersimpan di show file dan divalidasi pada rentang tipe 0 sampai 2 dan slope 0 sampai 3.
+- Chase terhubung (manual 8.3): chase yang dijalankan otomatis terhubung ke kontrol. Tempo chase pada rentang 10% sampai 400% bersifat runtime dan dapat diatur dari tombol TEMPO - dan TEMPO + pada menu Time atau dari encoder B pada pasangan SIZE/BPM. Klik tombol slot chase yang sedang berjalan tetapi belum terhubung kini menghubungkannya ke kontrol. Tombol SAVE SPEED membakar tempo saat ini ke waktu global chase dan mengembalikan tempo ke 100%.
+- Merge step pada menu Time chase (manual 8.6): tombol MERGE STEP menggabungkan programmer saat ini ke step terpilih tanpa menghapus nilai step pada kanal yang tidak ada di programmer.
+
+### Batas v0.6.0
+
+- Pilihan bahasa CN/EN (manual 9.2) tetap belum tersedia.
+- Art-Net hanya teruji ke receiver loopback; node fisik belum teruji. Installer tidak ditandatangani.
+
 ## 0.5.1
 
 Rilis perbaikan dari audit celah bug dan keamanan menyeluruh terhadap engine Rust, output Art-Net, antarmuka desktop, dan portal pada v0.5.0. Dua temuan berasal dari audit statis independen (subagent quality-guardian) dan diverifikasi ulang di kode sebelum perbaikan.

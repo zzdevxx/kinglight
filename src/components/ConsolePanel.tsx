@@ -167,6 +167,10 @@ export function ConsolePanel({
       void run(`chase-advance-${slot}`, () => commands.chaseAdvance(slot));
       return;
     }
+    if (chase?.playing && !chase.connected) {
+      void run(`chase-connect-${slot}`, () => commands.connectChase(slot));
+      return;
+    }
     void run(`playback-${slot}`, () => commands.togglePlayback(slot));
   };
   const onHandlePointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
@@ -459,11 +463,14 @@ export function ConsolePanel({
             const selected = frame.fixtures.some((fixture) => fixture.slot === slot && fixture.selected);
             const cued = recorded[slot - 1] === true;
             const patched = frame.patches[slot - 1]?.patched ?? false;
+            const chaseConnected =
+              mode === "playback" &&
+              (frame.chases?.find((item) => item.slot === slot)?.connected ?? false);
             return (
               <button
                 key={slot}
                 type="button"
-                className={`kl-key kl-unit-key num ${patched ? "is-standard" : "is-extended"}${selected ? " is-selected" : ""}${cued ? " is-cued" : ""}`}
+                className={`kl-key kl-unit-key num ${patched ? "is-standard" : "is-extended"}${selected ? " is-selected" : ""}${cued ? " is-cued" : ""}${chaseConnected ? " is-connected" : ""}`}
                 {...(mode === "fixture" && !awaitingSlot ? { "aria-pressed": selected } : {})}
                 aria-label={
                   awaitingSlot
@@ -474,7 +481,7 @@ export function ConsolePanel({
                 }
                 title={
                   mode === "playback" && canFlash(slot)
-                    ? "Klik: toggle playback. Tahan: flash momenter"
+                    ? "Klik: toggle playback. Klik chase berjalan: hubungkan ke kontrol. Tahan: flash momenter"
                     : mode === "fixture"
                       ? "Klik: pilih fixture. Shift+klik: pilih rentang dari klik terakhir"
                       : undefined
@@ -545,6 +552,9 @@ export function ConsolePanel({
               : noFixture
                 ? "0"
                 : String(clampedByte);
+            const slotChaseConnected =
+              definition.slot !== null &&
+              (frame.chases?.find((item) => item.slot === definition.slot)?.connected ?? false);
 
             return (
               <div className="kl-fader-strip" key={definition.key}>
@@ -574,7 +584,7 @@ export function ConsolePanel({
                 />
                 <button
                   type="button"
-                  className={`kl-key kl-fader-key num${isUnassigned ? " is-unassigned" : ""}${faderEdits[definition.index] ? " is-edited" : ""}`}
+                  className={`kl-key kl-fader-key num${isUnassigned ? " is-unassigned" : ""}${faderEdits[definition.index] ? " is-edited" : ""}${slotChaseConnected ? " is-connected" : ""}`}
                   disabled={unavailable}
                   aria-label={`Tombol ${buttonLabel}`}
                   onPointerDown={() => {

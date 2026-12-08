@@ -31,6 +31,14 @@ pub struct StoredFixture {
     pub profile_id: String,
     pub start: u16,
     pub values: Vec<u16>,
+    /// Override gabung per kanal (0 auto, 1 HTP, 2 LTP). Kosong berarti semua
+    /// kanal otomatis mengikuti profil; bila terisi harus sepanjang values.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merge_modes: Vec<u8>,
+    /// Kurva slope per kanal (0 linear sampai 3 smooth). Kosong berarti semua
+    /// kanal linear; bila terisi harus sepanjang values.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slopes: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -239,6 +247,8 @@ fn migrate_legacy(document: LegacyShowDocument) -> Result<ShowDocument, String> 
                 profile_id: MH19_ID.to_string(),
                 start: (index as u16) * 19 + 1,
                 values: mapped,
+                merge_modes: Vec::new(),
+                slopes: Vec::new(),
             });
         } else {
             fixtures.push(StoredFixture {
@@ -248,6 +258,8 @@ fn migrate_legacy(document: LegacyShowDocument) -> Result<ShowDocument, String> 
                 profile_id: String::new(),
                 start: 0,
                 values: Vec::new(),
+                merge_modes: Vec::new(),
+                slopes: Vec::new(),
             });
         }
     }
@@ -512,6 +524,12 @@ pub fn validate_document(document: &ShowDocument) -> Result<(), String> {
             if !fixture.values.is_empty() {
                 return Err("INVALID_SHOW: fixture tanpa profil tidak boleh memiliki nilai kanal".to_string());
             }
+            if !fixture.merge_modes.is_empty() || !fixture.slopes.is_empty() {
+                return Err(
+                    "INVALID_SHOW: fixture tanpa profil tidak boleh memiliki override kanal"
+                        .to_string(),
+                );
+            }
             continue;
         }
         let profile = profile_by_id(&document.profiles, &fixture.profile_id).ok_or_else(|| {
@@ -525,6 +543,17 @@ pub fn validate_document(document: &ShowDocument) -> Result<(), String> {
             || fixture.values.iter().any(|value| *value > 255)
         {
             return Err("INVALID_SHOW: nilai dasar fixture tidak sesuai footprint profil".to_string());
+        }
+        if (!fixture.merge_modes.is_empty()
+            && fixture.merge_modes.len() != fixture.values.len())
+            || fixture.merge_modes.iter().any(|mode| *mode > 2)
+        {
+            return Err("INVALID_SHOW: override gabung kanal tidak valid".to_string());
+        }
+        if (!fixture.slopes.is_empty() && fixture.slopes.len() != fixture.values.len())
+            || fixture.slopes.iter().any(|slope| *slope > 3)
+        {
+            return Err("INVALID_SHOW: slope kanal tidak valid".to_string());
         }
         let range = (fixture.start, fixture.start + footprint - 1);
         if ranges
@@ -924,5 +953,60 @@ mod tests {
         let mut document = EngineState::new().to_document();
         document.shapes[0].targets.clear();
         assert!(validate_document(&document).is_err());
+    }
+
+    #[test]
+    fn invalid_channel_slope_is_rejected() {
+        let mut document = EngineState::new().to_document();
+        let mut slopes = vec![0u8; document.fixtures[0].values.len()];
+        slopes[3] = 9;
+        document.fixtures[0].slopes = slopes;
+        assert!(validate_document(&document).is_err());
+    }
+
+    #[test]
+    fn partial_length_channel_overrides_are_rejected() {
+        let mut document = EngineState::new().to_document();
+        document.fixtures[0].merge_modes = vec![1];
+        assert!(validate_document(&document).is_err());
+        let mut document = EngineState::new().to_document();
+        document.fixtures[0].slopes = vec![0; 3];
+        assert!(validate_document(&document).is_err());
+    }
+
+    #[test]
+    fn invalid_channel_merge_mode_is_rejected() {
+        let mut document = EngineState::new().to_document();
+        let mut modes = vec![0u8; document.fixtures[0].values.len()];
+        modes[3] = 7;
+        document.fixtures[0].merge_modes = modes;
+        assert!(validate_document(&document).is_err());
+    }
+
+    #[test]
+    fn unpatched_fixture_with_channel_overrides_is_rejected() {
+        let mut document = EngineState::new().to_document();
+        document.fixtures[15].slopes = vec![1; 19];
+        assert!(validate_document(&document).is_err());
+        let mut document = EngineState::new().to_document();
+        document.fixtures[15].merge_modes = vec![1; 19];
+        assert!(validate_document(&document).is_err());
+    }
+
+    #[test]
+    fn valid_channel_overrides_round_trip_through_disk() {
+        let dir = TempDir::new("overrides");
+        let mut document = EngineState::new().to_document();
+        let footprint = document.fixtures[0].values.len();
+        let mut slopes = vec![0u8; footprint];
+        slopes[3] = 2;
+        document.fixtures[0].slopes = slopes;
+        let mut modes = vec![0u8; footprint];
+        modes[3] = 1;
+        document.fixtures[0].merge_modes = modes;
+        save_document(&dir.0, "override", &document).unwrap();
+        let loaded = load_document(&dir.0, "override").unwrap();
+        assert_eq!(loaded.fixtures[0].slopes[3], 2);
+        assert_eq!(loaded.fixtures[0].merge_modes[3], 1);
     }
 }

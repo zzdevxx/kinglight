@@ -58,6 +58,35 @@ impl RecordMode {
 pub const MAX_TIMING_MS: u32 = 3_600_000;
 pub const MAX_CHASE_STEPS: usize = 100;
 
+/// Mode gabung kanal per fixture hasil override patch (manual 4.1 langkah 5).
+/// Nilai 0 berarti otomatis mengikuti atribut profil.
+pub const MERGE_AUTO: u8 = 0;
+pub const MERGE_HTP: u8 = 1;
+pub const MERGE_LTP: u8 = 2;
+
+/// Kurva slope fade per kanal (manual 1.2 dan glossary 3.3): keseluruhan
+/// perubahan bertahap nilai kanal selama fade memakai kurva ini.
+pub const SLOPE_LINEAR: u8 = 0;
+pub const SLOPE_EASE_IN: u8 = 1;
+pub const SLOPE_EASE_OUT: u8 = 2;
+pub const SLOPE_SMOOTH: u8 = 3;
+
+/// Ubah kemajuan fade linear dengan kurva slope. Nilai slope di luar
+/// 0 sampai 3 diperlakukan sebagai linear.
+pub fn slope_curve(slope: u8, progress: f64) -> f64 {
+    let t = progress.clamp(0.0, 1.0);
+    match slope {
+        SLOPE_EASE_IN => t * t,
+        SLOPE_EASE_OUT => 1.0 - (1.0 - t) * (1.0 - t),
+        SLOPE_SMOOTH => t * t * (3.0 - 2.0 * t),
+        _ => t,
+    }
+}
+
+/// Batas tempo chase terhubung (manual 8.3 dan 8.4).
+pub const CHASE_TEMPO_MIN: f64 = 0.25;
+pub const CHASE_TEMPO_MAX: f64 = 4.0;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SceneTiming {
@@ -212,6 +241,18 @@ pub struct OutputStatus {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PatchChannel {
+    pub channel: u16,
+    pub name: String,
+    pub kind: String,
+    /// Override gabung per kanal: "auto", "htp", atau "ltp".
+    pub merge: String,
+    /// Kurva slope per kanal: 0 linear, 1 ease in, 2 ease out, 3 smooth.
+    pub slope: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PatchedFixture {
     pub slot: u8,
     pub label: String,
@@ -221,6 +262,8 @@ pub struct PatchedFixture {
     pub footprint: u16,
     pub start: u16,
     pub end: u16,
+    #[serde(default)]
+    pub channels: Vec<PatchChannel>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -230,6 +273,8 @@ pub struct ChannelRow {
     pub address: u16,
     pub name: String,
     pub kind: String,
+    pub merge: String,
+    pub slope: u8,
     pub value: u8,
     pub edited: bool,
 }
@@ -258,6 +303,8 @@ pub struct ChaseSnapshot {
     pub timing: ChaseTiming,
     pub options: ChaseOptions,
     pub step_timing: Option<ChaseTiming>,
+    pub connected: bool,
+    pub tempo: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
