@@ -2,6 +2,26 @@
 
 Diperbarui: 2026-12-08.
 
+## Progres v0.5.1 (dirilis)
+
+Audit bug dan keamanan menyeluruh terhadap v0.5.0 pada sesi ini (skill `autonomous-red-teamer`, `production-ready-hardener`, `zero-tech-debt-auditor`, `app-analyzer-optimizer`, plus subagent quality-guardian yang laporannya diverifikasi ulang di kode). Tidak ada fitur baru; rincian temuan ada di CHANGELOG 0.5.1. Temuan paling berdampak: show file dengan ID profil bawaan tetapi definisi kanal terpotong dapat melewati validasi, engine memakai footprint profil bawaan, lalu indexing shape panic (build release memakai `panic = "abort"`, sehingga proses mati dan pekerjaan belum tersimpan hilang); jalur stop Art-Net dapat menyisakan socket yang terus mengirim frame setelah UI berhenti; pelepasan flash selalu mengosongkan level slot.
+
+| Pengujian (sesi v0.5.1) | Hasil teramati |
+|---|---|
+| `cargo test --manifest-path src-tauri/Cargo.toml` | 46 tes lib + 24 tes kontrak native lulus; 0 gagal, termasuk tes regresi flash restore, toggle atomik, penolakan patch overflow, penolakan profil terpotong pada storage, dan stop Art-Net |
+| `npm test` | 32 tes Vitest lulus; 0 gagal |
+| `npx tsc --noEmit` | Lulus tanpa error tipe |
+| Smoke v0.5.1: Sistem dan Record | Baris sistem terbaca `Kinglight 0.5.1`; scene terekam ke slot 1 dari programmer |
+| Smoke v0.5.1: Playback dan Flash | Klik slot 1 menyalakan playback dengan readout 255; flash ditahan dari posisi ON dan setelah dilepas readout tetap 255; klik singkat mematikan ke 0; flash dari idle membaca 255 saat ditahan dan kembali 0 saat dilepas |
+| Smoke v0.5.1: Show Manager | Save `smoke051` berhasil; delete dengan konfirmasi dua langkah menampilkan umpan balik "Show deleted" dan entri hilang dari daftar tanpa refresh manual |
+| Smoke v0.5.1: Wipe | WIPE SEMUA DATA meminta klik kedua `YAKIN? KLIK LAGI UNTUK MENGHAPUS`; sesudahnya Setup terbaca 12/16 fixture terpatch, 0 slot terisi, Page 5 |
+| `npm run tauri -- build` v0.5.1 | Installer NSIS `Kinglight_0.5.1_x64-setup.exe` 2.283.661 byte; SHA-256 `6b46d54643d995d57bec251736860a9104ab969049af4dd33f9571e7576c235f` |
+| Portable ZIP v0.5.1 | `Kinglight_0.5.1_x64-portable.zip` 2.578.717 byte; SHA-256 `e1d2f16e04a6fc9559e6ae90c1250f62b5b93c93ce2d4d52434b02f60cebe8a5` |
+| GitHub Release v0.5.1 | Dipublikasikan `2026-12-08T05:53:23Z` dari commit `c7e59421285d071a55bb8a165099430855866ad6`; tag `v0.5.1` menunjuk commit sumber; ukuran kedua aset cocok dengan snapshot |
+| Tes portal | 40 tes `node --test` lulus; 0 gagal |
+
+Batas v0.5.1: target Art-Net hanya jaringan lokal pada port 6454 (IP publik ditolak); pilihan bahasa CN/EN (manual 9.2) belum tersedia; Art-Net hanya teruji ke receiver loopback; node fisik belum teruji; installer tidak ditandatangani.
+
 ## Progres v0.5.0 (dirilis)
 
 Penutupan celah manual KK-256A pada sesi ini: shape yang bermain saat scene direkam (manual 7.2) atau step chase direkam (manual 8.1) tersimpan bersama slot tersebut; Playback Parameter per slot (manual 6.5) mengatur SIZE dan SPEED menjadi Static atau Timed untuk setiap shape tersimpan; tombol slot playback mendukung flash press-and-hold (tahan untuk flash sesaat, klik pendek untuk toggle playback); OFF fixture terpilih dan OFF channel tersedia pada mode fixture (manual 5.3) dan pemilihan range unit memakai shift-click (manual 5.1); perekaman ke slot terisi meminta pilihan MERGE atau REPLACE; Time view menampilkan SPEED + CROSSFADE chase (manual 8.4) dengan total HTP/LTP dalam ms yang dibagi menjadi wait dan fade menurut persen fade (FF = 100% fade, wait 0); Setup menampilkan informasi sistem, patch memakai pemilih unit dan alamat mulai DMX manual dengan validasi tabrakan alamat, pilihan jumlah page 5/6, serta wipe playback saja atau wipe semua data dengan konfirmasi dua langkah; Show Manager dapat menghapus show dan meminta konfirmasi sebelum menimpa nama yang sudah ada; menekan tombol atau fader slot playback kosong tidak lagi memulai playback; akumulator encoder REP pada resolusi Fine/Ultra diperbaiki.
