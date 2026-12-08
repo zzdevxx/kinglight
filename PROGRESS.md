@@ -2,6 +2,23 @@
 
 Diperbarui: 2026-12-08.
 
+## Progres v0.4.1 (dirilis)
+
+Perbaikan panel konsol dari laporan pemilik: panel tidak dapat digeser turun melewati dasar layar pada mode penuh sehingga preview selalu tertutup. Clamp posisi kini menyisakan strip gagang 64px di layar sebagai batas bawah, dan grip resize di tepi bawah panel mengatur tinggi panel (minimum 240px) lewat seret atau tombol panah; klik ganda pada masing-masing gagang mengembalikan posisi/tinggi bawaan.
+
+| Pengujian (sesi v0.4.1) | Hasil teramati |
+|---|---|
+| `cargo test --manifest-path src-tauri/Cargo.toml` | 31 tes lib + 23 tes kontrak native lulus; 0 gagal |
+| `npm test` | 32 tes Vitest lulus (2 file tes); 0 gagal |
+| `npx tsc --noEmit` dan `npm run build` | Lulus tanpa error tipe |
+| Smoke v0.4.1 | Gagang panel di (376,278) berpindah ke (376,471) lewat 8x Shift+Bawah dan berhenti di (376,879) saat clamp strip bawah; klik ganda mengembalikan ke (376,278). Grip resize di (376,864) naik ke (376,791) lewat 3x Shift+Atas dan kembali ke (376,864) lewat klik ganda |
+| `npm run tauri -- build` v0.4.1 | Installer NSIS `Kinglight_0.4.1_x64-setup.exe` 2.249.758 byte; SHA-256 `d49f082a0a4f763e0bc0a547ade1ceb0046fb9ac5a81ea40b26bce3401b2b0b8` |
+| Portable ZIP v0.4.1 | `Kinglight_0.4.1_x64-portable.zip` 2.535.280 byte; SHA-256 `e7a7c6bf73dd9f8d3e3c81aa76b50d023d4e3fb9a24210e28205b8c60a1a2b9e` |
+| GitHub Release v0.4.1 | Dipublikasikan `2026-12-08T04:33:51Z` dari commit `2285ab5203b90355d56da8cf91358f48d9abee28`; tag `v0.4.1` menunjuk commit sumber |
+| Tes portal | 39 tes `node --test` lulus; 0 gagal |
+
+Batas v0.4.1 sama dengan v0.4.0: Art-Net hanya teruji ke receiver loopback; node fisik belum teruji. Installer tidak ditandatangani.
+
 ## Progres v0.4.0 (dirilis)
 
 Perubahan engine dan UI pada sesi ini: chase sampai 100 step per slot (record dari programmer, overwrite, insert, include, delete per step), mesin waktu scene HW/HF/LW/LF dengan mode 0 sampai 3 mengikuti manual KK-256A, waktu chase global dan per step dengan Link ON/OFF, opsi loop/stop pada step akhir dan skip waktu pertama, menu Time sebagai editor waktu slot terpilih, serta panel konsol yang dapat diseret pada gagang tepi atas, dipindahkan dengan tombol panah, dan dikembalikan dengan klik ganda.
